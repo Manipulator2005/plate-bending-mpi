@@ -49,6 +49,14 @@ impl Grid {
         self.y[self.y.len() - 1]
     }
 
+    pub fn x_lines(&self) -> &[f64] {
+        &self.x
+    }
+
+    pub fn y_lines(&self) -> &[f64] {
+        &self.y
+    }
+
     /// Width of rectangle `i` along x.
     pub fn h_xi(&self, i: usize) -> ProjectResult<f64> {
         if i >= self.n_x() {
