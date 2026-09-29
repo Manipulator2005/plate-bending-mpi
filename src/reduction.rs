@@ -1,7 +1,7 @@
 use crate::errors::ProjectError;
 use crate::errors::ProjectResult;
 
-pub fn chunk_idx(i: usize, n: usize, nchunks: usize) -> impl Iterator<Item = usize> {
+pub fn chunk_idx(i: usize, n: usize, nchunks: usize) -> std::ops::Range<usize> {
     let len = n.div_ceil(nchunks);
     len * i..(len * (i + 1)).min(n)
 }
@@ -30,4 +30,23 @@ pub fn dot(a: &[f64], b: &[f64], nthreads: usize) -> ProjectResult<f64> {
 pub fn norm(a: &[f64], nthreads: usize) -> ProjectResult<f64> {
     let dot = dot(a, a, nthreads)?;
     Ok(dot.sqrt())
+}
+
+pub fn axpy(x: &[f64], y: &mut [f64], a: f64, nthreads: usize) -> ProjectResult<()> {
+    if x.len() != y.len() {
+        return Err(ProjectError::DimensionMismatch(
+            "Vectors' sizes are not equal in axpy".into(),
+        ));
+    }
+    std::thread::scope(|s| {
+        for (i, slot) in y.chunks_mut(x.len().div_ceil(nthreads)).enumerate() {
+            let x = &x[chunk_idx(i, x.len(), nthreads)];
+            s.spawn(move || {
+                for (xi, yi) in x.iter().zip(slot.iter_mut()) {
+                    *yi += a * xi;
+                }
+            });
+        }
+    });
+    Ok(())
 }
