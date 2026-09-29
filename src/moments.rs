@@ -37,25 +37,23 @@ impl BFSbasis {
         }
     }
 
-    /// Moments \((M_x, M_y, M_{xy})\) of one rectangle.
+    /// Second derivatives \((w_{xx}, w_{yy}, w_{xy})\) of one rectangle.
     ///
     /// `d` holds the 16 coefficients of that rectangle: corners
     /// \((0,0),\ (1,0),\ (1,1),\ (0,1)\), and inside each corner
     /// \(w,\ w_x,\ w_y,\ w_{xy}\). `xi` and `eta` are the reference
     /// coordinates of the sample point.
-    pub fn get_moments(
+    pub fn second_derivatives(
         &self,
         d: &[f64],
         hx: f64,
         hy: f64,
         xi: f64,
         eta: f64,
-        flexural: f64,
-        nu: f64,
     ) -> ProjectResult<[f64; 3]> {
         if d.len() != 16 {
             return Err(ProjectError::DimensionMismatch(
-                "moment recovery expects 16 coefficients of one rectangle".into(),
+                "second-derivative recovery expects 16 coefficients of one rectangle".into(),
             ));
         }
         if !hx.is_finite() || !hy.is_finite() || hx <= 0.0 || hy <= 0.0 {
@@ -68,14 +66,9 @@ impl BFSbasis {
                 "reference coordinates xi and eta must lie in [0, 1]".into(),
             ));
         }
-        if !flexural.is_finite() || flexural <= 0.0 || !(-1.0 < nu && nu < 0.5) {
-            return Err(ProjectError::InvalidArgs(
-                "flexural rigidity must be positive and Poisson ratio must lie in (-1, 1/2)".into(),
-            ));
-        }
         if d.iter().any(|value| !value.is_finite()) {
             return Err(ProjectError::Numerical(
-                "moment coefficients must be finite".into(),
+                "second-derivative coefficients must be finite".into(),
             ));
         }
 
@@ -107,7 +100,26 @@ impl BFSbasis {
                 + dy * dh[a](xi) * dg[b](eta) / hx
                 + dxy * dg[a](xi) * dg[b](eta);
         }
+        Ok([wxx, wyy, wxy])
+    }
 
+    /// Moments \((M_x, M_y, M_{xy})\) of one rectangle.
+    pub fn get_moments(
+        &self,
+        d: &[f64],
+        hx: f64,
+        hy: f64,
+        xi: f64,
+        eta: f64,
+        flexural: f64,
+        nu: f64,
+    ) -> ProjectResult<[f64; 3]> {
+        if !flexural.is_finite() || flexural <= 0.0 || !(-1.0 < nu && nu < 0.5) {
+            return Err(ProjectError::InvalidArgs(
+                "flexural rigidity must be positive and Poisson ratio must lie in (-1, 1/2)".into(),
+            ));
+        }
+        let [wxx, wyy, wxy] = self.second_derivatives(d, hx, hy, xi, eta)?;
         Ok([
             -flexural * (wxx + nu * wyy),
             -flexural * (nu * wxx + wyy),
