@@ -2,7 +2,7 @@ use crate::errors::ProjectError;
 use crate::errors::ProjectResult;
 use crate::grid::Grid;
 
-/// Rectangle aligned with the grid lines. Edges are physical coordinates.
+/// Rectangle aligned with the grid lines.
 #[derive(Debug, Clone, Copy)]
 pub struct Patch {
     x0: f64,
@@ -166,6 +166,51 @@ impl Data {
     pub fn on_load(&self, i: usize, j: usize) -> ProjectResult<bool> {
         element_inside(&self.grid, self.load, i, j)
     }
+
+    /// Replace the problem by its dimensionless form.
+    ///
+    /// Lengths are divided by \(L_0\), stiffness by \(D_0\), density by \(m_0\).
+    /// The load scale is \(D_0 W_0/L_0^4\), the pillow scale is \(D_0/L_0^4\).
+    /// Poisson's ratio is left unchanged.
+    pub fn scale(&self, l0: f64, d0: f64, m0: f64, w0: f64) -> ProjectResult<Self> {
+        if ![l0, d0, m0, w0]
+            .iter()
+            .all(|value| value.is_finite() && *value > 0.0)
+        {
+            return Err(ProjectError::InvalidArgs(
+                "scales L0, D0, m0 and W0 must be finite and positive".into(),
+            ));
+        }
+        let x = divide_by(self.grid.x_lines(), l0);
+        let y = divide_by(self.grid.y_lines(), l0);
+        let grid = Grid::new(&x, &y)?;
+        let length4 = l0.powi(4);
+        let q0 = d0 * w0 / length4;
+        let k0 = d0 / length4;
+        Self::new(
+            grid,
+            self.flexural / d0,
+            self.nu,
+            self.density / m0,
+            divide_patch(self.pillow, l0),
+            self.ks / k0,
+            divide_patch(self.load, l0),
+            self.q / q0,
+        )
+    }
+}
+
+fn divide_by(lines: &[f64], scale: f64) -> Vec<f64> {
+    lines.iter().map(|value| value / scale).collect()
+}
+
+fn divide_patch(patch: Patch, scale: f64) -> [f64; 4] {
+    [
+        patch.x0 / scale,
+        patch.x1 / scale,
+        patch.y0 / scale,
+        patch.y1 / scale,
+    ]
 }
 
 fn on_line(lines: &[f64], value: f64) -> bool {
@@ -221,5 +266,31 @@ mod tests {
             1.0,
         );
         assert!(broken.is_err());
+    }
+
+    #[test]
+    fn scale_uses_length_stiffness_density_and_deflection() {
+        let grid = Grid::new(&[0.0, 2.0], &[0.0, 0.5]).unwrap();
+        let data = Data::new(
+            grid,
+            4.0,
+            0.3,
+            3.0,
+            [0.0, 2.0, 0.0, 0.5],
+            8.0,
+            [0.0, 2.0, 0.0, 0.5],
+            1.0,
+        )
+        .unwrap();
+        let scaled = data.scale(2.0, 4.0, 3.0, 1.0).unwrap();
+        assert_eq!(scaled.grid().lx(), 1.0);
+        assert_eq!(scaled.grid().ly(), 0.25);
+        assert_eq!(scaled.flexural(), 1.0);
+        assert_eq!(scaled.density(), 1.0);
+        assert_eq!(scaled.nu(), 0.3);
+        assert_eq!(scaled.q(), 4.0);
+        assert_eq!(scaled.ks(), 32.0);
+        assert_eq!(scaled.pillow().x1(), 1.0);
+        assert_eq!(scaled.load().y1(), 0.25);
     }
 }
