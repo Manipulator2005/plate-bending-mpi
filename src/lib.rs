@@ -1,3 +1,5 @@
+pub mod bending;
+pub mod bfs;
 pub mod data;
 pub mod errors;
 pub mod grid;
