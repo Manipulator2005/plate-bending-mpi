@@ -64,6 +64,7 @@ pub fn bending_matrix(
     Ok((k, diagonal))
 }
 
+/// K_e u_e одного прямоугольника, посчитанное в точках Гаусса без матрицы
 pub fn element_bending_action(
     hx: f64,
     hy: f64,
@@ -90,6 +91,73 @@ pub fn element_bending_action(
         }
     }
     Ok(out)
+}
+
+/// 
+pub fn assemble_elements<F>(
+    grid: &Grid,
+    nchunks: usize,
+    out: &mut [f64],
+    local: F,
+) -> ProjectResult<()>
+where
+    F: Fn(usize, usize, &[usize; 16]) -> ProjectResult<[f64; 16]> + Sync,
+{
+    let n = grid.n_dofs();
+    if out.len() != n {
+        return Err(ProjectError::DimensionMismatch(format!(
+            "assembly expects a vector of length {n}, got {}",
+            out.len()
+        )));
+    }
+    if nchunks == 0 {
+        return Err(ProjectError::InvalidArgs(
+            "number of chunks must be positive".into(),
+        ));
+    }
+    let n_x = grid.n_x();
+    let n_elem = n_x * grid.n_y();
+    let buffers = (0..nchunks)
+        .into_par_iter()
+        .map(|c| {
+            let mut buf = vec![0.0; n];
+            for e in chunk_idx(c, n_elem, nchunks) {
+                let (i, j) = (e % n_x, e / n_x);
+                let dofs = grid.element_dofs(i, j)?;
+                let values = local(i, j, &dofs)?;
+                for (&g, v) in dofs.iter().zip(values) {
+                    buf[g] += v;
+                }
+            }
+            Ok(buf)
+        })
+        .collect::<ProjectResult<Vec<Vec<f64>>>>()?;
+    out.par_iter_mut().enumerate().for_each(|(g, o)| {
+        *o += buffers.iter().map(|buf| buf[g]).sum::<f64>();
+    });
+    Ok(())
+}
+
+pub fn bending_action(
+    grid: &Grid,
+    flexural: f64,
+    nu: f64,
+    u: &[f64],
+    v: &mut [f64],
+    nthreads: usize,
+) -> ProjectResult<()> {
+    check_material(flexural, nu)?;
+    if u.len() != grid.n_dofs() {
+        return Err(ProjectError::DimensionMismatch(format!(
+            "bending action expects u of length {}, got {}",
+            grid.n_dofs(),
+            u.len()
+        )));
+    }
+    assemble_elements(grid, nthreads, v, |i, j, dofs| {
+        let local = std::array::from_fn(|r| u[dofs[r]]);
+        element_bending_action(grid.h_xi(i)?, grid.h_yi(j)?, flexural, nu, &local)
+    })
 }
 
 #[cfg(test)]
@@ -175,5 +243,45 @@ mod tests {
         (0..n)
             .map(|k| ((k * 37 + 11) % 23) as f64 / 7.0 - 1.5)
             .collect()
+    }
+
+    #[test]
+    fn global_action_equals_assembled_local_matrices() {
+        let grid = stage_one();
+        let u = test_vector(grid.n_dofs());
+        let mut v = vec![0.0; grid.n_dofs()];
+        bending_action(&grid, 1.0, 0.3, &u, &mut v, 3).unwrap();
+        let mut expected = vec![0.0; grid.n_dofs()];
+        for j in 0..grid.n_y() {
+            for i in 0..grid.n_x() {
+                let dofs = grid.element_dofs(i, j).unwrap();
+                let (k, _) =
+                    bending_matrix(grid.h_xi(i).unwrap(), grid.h_yi(j).unwrap(), 1.0, 0.3).unwrap();
+                let local = mat_vec(&k, &std::array::from_fn(|r| u[dofs[r]]));
+                for (&g, val) in dofs.iter().zip(local) {
+                    expected[g] += val;
+                }
+            }
+        }
+        for (a, b) in v.iter().zip(&expected) {
+            assert!(close(*a, *b, 1e-12));
+        }
+    }
+
+    #[test]
+    fn global_plane_field_gives_zero() {
+        let grid = stage_one();
+        let mut u = vec![0.0; grid.n_dofs()];
+        for (j, &y) in grid.y_lines().iter().enumerate() {
+            for (i, &x) in grid.x_lines().iter().enumerate() {
+                let dofs = grid.node_dofs(i, j).unwrap();
+                u[dofs[0]] = 1.0 + 2.0 * x - 3.0 * y;
+                u[dofs[1]] = 2.0;
+                u[dofs[2]] = -3.0;
+            }
+        }
+        let mut v = vec![0.0; grid.n_dofs()];
+        bending_action(&grid, 1.0, 0.3, &u, &mut v, 4).unwrap();
+        assert!(v.iter().all(|value| value.abs() <= 1e-10));
     }
 }
