@@ -2,6 +2,8 @@ use crate::bfs::{GAUSS_POINTS, GAUSS_WEIGHTS, basis_at};
 use crate::errors::ProjectError;
 use crate::errors::ProjectResult;
 use crate::grid::Grid;
+use crate::reduction::chunk_idx;
+use rayon::prelude::*;
 
 /// Локальная матрица 16×16 одного прямоугольника
 pub type LocalMatrix = [[f64; 16]; 16];
@@ -62,6 +64,33 @@ pub fn bending_matrix(
     Ok((k, diagonal))
 }
 
+pub fn element_bending_action(
+    hx: f64,
+    hy: f64,
+    flexural: f64,
+    nu: f64,
+    u: &[f64; 16],
+) -> ProjectResult<[f64; 16]> {
+    let q = material(flexural, nu);
+    let mut out = [0.0; 16];
+    for (&xi, &wa) in GAUSS_POINTS.iter().zip(&GAUSS_WEIGHTS) {
+        for (&eta, &wb) in GAUSS_POINTS.iter().zip(&GAUSS_WEIGHTS) {
+            let basis = basis_at(xi, eta, hx, hy)?;
+            let mut curvature = [0.0; 3];
+            for (us, bs) in u.iter().zip(&basis.b) {
+                for c in 0..3 {
+                    curvature[c] += us * bs[c];
+                }
+            }
+            let moment = mul3(&q, &curvature);
+            let weight = wa * wb * hx * hy;
+            for (o, br) in out.iter_mut().zip(&basis.b) {
+                *o += weight * dot3(br, &moment);
+            }
+        }
+    }
+    Ok(out)
+}
 
 #[cfg(test)]
 mod tests {
@@ -93,40 +122,58 @@ mod tests {
         assert!(close(contribution, 2.04312711, 1e-8));
     }
 
-#[test]
-fn unit_square_cells_match_exact_fractions() {
-    let (k, diag) = bending_matrix(1.0, 1.0, 1.0, 0.3).unwrap();
-    assert!(close(k[0][0], 2064.0 / 175.0, 1e-12));
-    assert!(close(k[0][4], -1014.0 / 175.0, 1e-12));
-    assert!(close(k[0][1], 121.0 / 35.0, 1e-12));
-    for r in 0..16 {
-        assert_eq!(diag[r], k[r][r]);
-        for (s, row) in k.iter().enumerate() {
-            assert_eq!(k[r][s], row[r]);
+    #[test]
+    fn unit_square_cells_match_exact_fractions() {
+        let (k, diag) = bending_matrix(1.0, 1.0, 1.0, 0.3).unwrap();
+        assert!(close(k[0][0], 2064.0 / 175.0, 1e-12));
+        assert!(close(k[0][4], -1014.0 / 175.0, 1e-12));
+        assert!(close(k[0][1], 121.0 / 35.0, 1e-12));
+        for r in 0..16 {
+            assert_eq!(diag[r], k[r][r]);
+            for (s, row) in k.iter().enumerate() {
+                assert_eq!(k[r][s], row[r]);
+            }
         }
     }
-}
 
-#[test]
-fn rigid_motions_do_not_bend_the_plate() {
-    let (k, _) = bending_matrix(1.0, 1.0, 1.0, 0.3).unwrap();
-    let fields: [fn(f64, f64) -> [f64; 4]; 3] = [
-        |_, _| [1.0, 0.0, 0.0, 0.0],
-        |x, _| [x, 1.0, 0.0, 0.0],
-        |_, y| [y, 0.0, 1.0, 0.0],
-    ];
-    for f in fields {
-        let mut u = [0.0; 16];
-        for (c, (a, b)) in crate::bfs::CORNERS.into_iter().enumerate() {
-            u[4 * c..4 * c + 4].copy_from_slice(&f(a as f64, b as f64));
+    #[test]
+    fn rigid_motions_do_not_bend_the_plate() {
+        let (k, _) = bending_matrix(1.0, 1.0, 1.0, 0.3).unwrap();
+        let fields: [fn(f64, f64) -> [f64; 4]; 3] = [
+            |_, _| [1.0, 0.0, 0.0, 0.0],
+            |x, _| [x, 1.0, 0.0, 0.0],
+            |_, y| [y, 0.0, 1.0, 0.0],
+        ];
+        for f in fields {
+            let mut u = [0.0; 16];
+            for (c, (a, b)) in crate::bfs::CORNERS.into_iter().enumerate() {
+                u[4 * c..4 * c + 4].copy_from_slice(&f(a as f64, b as f64));
+            }
+            assert!(mat_vec(&k, &u).iter().all(|v| v.abs() <= 1e-12));
         }
-        assert!(mat_vec(&k, &u).iter().all(|v| v.abs() <= 1e-12));
+        let mut twist = [0.0; 16];
+        for (c, (a, b)) in crate::bfs::CORNERS.into_iter().enumerate() {
+            let (x, y) = (a as f64, b as f64);
+            twist[4 * c..4 * c + 4].copy_from_slice(&[x * y, y, x, 1.0]);
+        }
+        assert!(mat_vec(&k, &twist).iter().any(|v| v.abs() > 1e-3));
     }
-    let mut twist = [0.0; 16];
-    for (c, (a, b)) in crate::bfs::CORNERS.into_iter().enumerate() {
-        let (x, y) = (a as f64, b as f64);
-        twist[4 * c..4 * c + 4].copy_from_slice(&[x * y, y, x, 1.0]);
+
+    #[test]
+    fn stored_matrix_and_gauss_action_agree() {
+        let (hx, hy) = (0.3, 0.25);
+        let (k, _) = bending_matrix(hx, hy, 1.0, 0.3).unwrap();
+        let u: [f64; 16] = std::array::from_fn(|r| ((r * 7 + 3) % 11) as f64 - 5.0);
+        let stored = mat_vec(&k, &u);
+        let on_the_fly = element_bending_action(hx, hy, 1.0, 0.3, &u).unwrap();
+        for (a, b) in stored.iter().zip(on_the_fly) {
+            assert!(close(*a, b, 1e-12));
+        }
     }
-    assert!(mat_vec(&k, &twist).iter().any(|v| v.abs() > 1e-3));
-}
+
+    fn test_vector(n: usize) -> Vec<f64> {
+        (0..n)
+            .map(|k| ((k * 37 + 11) % 23) as f64 / 7.0 - 1.5)
+            .collect()
+    }
 }
