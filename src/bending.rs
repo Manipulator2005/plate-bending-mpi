@@ -93,7 +93,6 @@ pub fn element_bending_action(
     Ok(out)
 }
 
-/// 
 pub fn assemble_elements<F>(
     grid: &Grid,
     nchunks: usize,
@@ -157,6 +156,18 @@ pub fn bending_action(
     assemble_elements(grid, nthreads, v, |i, j, dofs| {
         let local = std::array::from_fn(|r| u[dofs[r]]);
         element_bending_action(grid.h_xi(i)?, grid.h_yi(j)?, flexural, nu, &local)
+    })
+}
+
+pub fn bending_diagonal(
+    grid: &Grid,
+    flexural: f64,
+    nu: f64,
+    diag: &mut [f64],
+    nthreads: usize,
+) -> ProjectResult<()> {
+    assemble_elements(grid, nthreads, diag, |i, j, _| {
+        Ok(bending_matrix(grid.h_xi(i)?, grid.h_yi(j)?, flexural, nu)?.1)
     })
 }
 
@@ -283,5 +294,40 @@ mod tests {
         let mut v = vec![0.0; grid.n_dofs()];
         bending_action(&grid, 1.0, 0.3, &u, &mut v, 4).unwrap();
         assert!(v.iter().all(|value| value.abs() <= 1e-10));
+    }
+
+    #[test]
+    fn one_and_many_threads_agree() {
+        let grid = stage_one();
+        let u = test_vector(grid.n_dofs());
+        let run = |nthreads: usize| {
+            let mut v = vec![0.0; grid.n_dofs()];
+            let mut d = vec![0.0; grid.n_dofs()];
+            bending_action(&grid, 1.0, 0.3, &u, &mut v, nthreads).unwrap();
+            bending_diagonal(&grid, 1.0, 0.3, &mut d, nthreads).unwrap();
+            (v, d)
+        };
+        let (v1, d1) = run(1);
+        let norm = |x: &[f64]| x.iter().map(|a| a * a).sum::<f64>().sqrt();
+        for nthreads in [2, 3, 4, 8, 64] {
+            let (vn, dn) = run(nthreads);
+            let dv: Vec<f64> = v1.iter().zip(&vn).map(|(a, b)| a - b).collect();
+            let dd: Vec<f64> = d1.iter().zip(&dn).map(|(a, b)| a - b).collect();
+            assert!(norm(&dv) <= 1e-7 * norm(&v1).max(1.0));
+            assert!(norm(&dd) <= 1e-7 * norm(&d1).max(1.0));
+        }
+        assert!(d1.iter().all(|value| *value > 0.0));
+    }
+    #[test]
+    fn action_adds_to_v_and_checks_lengths() {
+        let grid = stage_one();
+        let u = vec![0.0; grid.n_dofs()];
+        let mut v = vec![1.0; grid.n_dofs()];
+        bending_action(&grid, 1.0, 0.3, &u, &mut v, 2).unwrap();
+        assert!(v.iter().all(|value| *value == 1.0));
+        assert!(bending_action(&grid, 1.0, 0.3, &u[1..], &mut v, 2).is_err());
+        assert!(bending_action(&grid, 1.0, 0.3, &u, &mut v[1..], 2).is_err());
+        assert!(bending_action(&grid, -1.0, 0.3, &u, &mut v, 2).is_err());
+        assert!(bending_action(&grid, 1.0, 0.3, &u, &mut v, 0).is_err());
     }
 }
