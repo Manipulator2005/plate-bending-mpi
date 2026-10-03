@@ -8,7 +8,7 @@
 //! быть обнулён вызывающим. Это нужно, чтобы несколько площадок (или
 //! несколько источников вкладов вообще) можно было сложить в один вектор.
 use crate::basis::basis_at;
-use crate::data::Patch;
+use crate::data::{element_inside, Patch};
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
 use crate::quadrature::{N_GAUSS, W, XI};
@@ -93,23 +93,6 @@ pub fn assemble_load(
     }
     
     Ok(())
-}
-
-/// Полностью ли прямоугольник `(i, j)` лежит внутри площадки `patch`.
-///
-/// Возвращает ошибку, если `(i, j)` выходит за границы сетки.
-fn element_inside(grid: &Grid, patch:Patch, i: usize, j: usize) -> ProjectResult<bool> {
-    if i >= grid.n_x() || j >= grid.n_y() {
-        return Err(ProjectError::OutOfBounds(format!(
-            "прямоугольник ({i}, {j}) вне сетки"
-        )));
-    }
-    
-    let x0 = grid.x_lines()[i];
-    let y0 = grid.y_lines()[j];
-    let x1 = grid.x_lines()[i + 1];
-    let y1 = grid.y_lines()[j + 1];
-    Ok(x0 >= patch.x0() && x1 <= patch.x1() && y0 >= patch.y0() && y1 <= patch.y1())
 }
 
 #[cfg(test)]
