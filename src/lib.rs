@@ -5,3 +5,5 @@ pub mod quadrature;
 pub mod basis;
 pub mod load;
 pub mod support;
+pub mod bending;
+pub mod operator;
