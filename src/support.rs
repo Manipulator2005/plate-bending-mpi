@@ -81,10 +81,9 @@ pub fn support_action(
                     let basis = basis_at(xi, eta, hx, hy);
                     // Интерполированный прогиб в точке Гаусса.
                     // Вклад подушки в производные нулевой.
-                    // Суммируем только по w-компонентам сдвигов 0, 4, 8, 12.
                     let mut w = 0.0_f64;
-                    for k in 0..4 {
-                        w += u_local[4 * k] * basis.n[4 * k];
+                    for k in 0..16 {
+                        w += u_local[k] * basis.n[k];
                     }
                     if w == 0.0 {
                         continue;
@@ -448,5 +447,35 @@ mod tests {
         assert!(support_action(grid, pillow, ks, &u_short, &mut v_ok).is_err());
         assert!(support_action(grid, pillow, ks, &u_ok, &mut v_short).is_err());
         assert!(support_diagonal(grid, pillow, ks, &mut diag_short).is_err());
+    }
+    
+    /// Симметрия: `u^T (K_podushka w) = w^T (K_podushka u)`.
+    ///
+    /// Это ключевое свойство матрицы подушки. Тест ловит ошибки
+    /// в интерполяции прогиба внутри элемента — в частности,
+    /// случай, когда суммируются не все 16 функций формы.
+    #[test]
+    fn support_operator_is_symmetric() {
+        let data = Data::stage_one().expect("данные первого опыта");
+        let grid = data.grid();
+        let n = grid.n_dofs();
+        let pillow = data.pillow();
+        let ks = data.ks();
+
+        let u: Vec<f64> = (0..n).map(|i| ((i as f64) * 0.41).sin()).collect();
+        let w: Vec<f64> = (0..n).map(|i| ((i as f64) * 0.17).cos()).collect();
+
+        let mut ku = vec![0.0_f64; n];
+        let mut kw = vec![0.0_f64; n];
+        support_action(grid, pillow, ks, &u, &mut ku).unwrap();
+        support_action(grid, pillow, ks, &w, &mut kw).unwrap();
+
+        let lhs: f64 = u.iter().zip(kw.iter()).map(|(a, b)| a * b).sum();
+        let rhs: f64 = w.iter().zip(ku.iter()).map(|(a, b)| a * b).sum();
+        let norm = lhs.abs().max(rhs.abs()).max(1.0);
+        assert!(
+            (lhs - rhs).abs() / norm < 1e-10,
+            "симметрия подушки нарушена: {lhs} vs {rhs}"
+        );
     }
 }
