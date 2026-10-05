@@ -7,6 +7,7 @@ pub mod free;
 pub mod grid;
 pub mod load;
 pub mod operator;
+pub mod parallel;
 pub mod quadrature;
 pub mod reactions;
 pub mod support;
