@@ -11,7 +11,48 @@ use crate::basis::basis_at;
 use crate::data::{element_inside, Patch};
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
+use crate::parallel::parallel_accumulate;
 use crate::quadrature::{N_GAUSS, W, XI};
+
+/// Прибавить вклад прямоугольника `(i, j)` в локальный буфер `target`.
+///
+/// Все индексы считаются валидными — вызывающий гарантирует
+/// `i < n_x`, `j < n_y`. Функция используется и в последовательном,
+/// и в параллельном режиме.
+fn accumulate_element_load<F: Fn(f64, f64) -> f64>(
+    grid: &Grid,
+    q: &F,
+    i: usize,
+    j: usize,
+    target: &mut [f64],
+) {
+    let x_lines = grid.x_lines();
+    let y_lines = grid.y_lines();
+    let x0 = x_lines[i];
+    let y0 = y_lines[j];
+    let hx = x_lines[i + 1] - x0;
+    let hy = y_lines[j + 1] - y0;
+    let area = hx * hy;
+    let dofs = grid.element_dofs(i, j).expect("валидные индексы элемента");
+    
+    for a in 0..N_GAUSS {
+        let xi = XI[a];
+        let x = x0 + hx * xi;
+        for b in 0..N_GAUSS {
+            let eta = XI[b];
+            let y = y0 + hy * eta;
+            let q_value = q(x, y);
+            if q_value == 0.0 {
+                continue;
+            }
+            let scale = W[a] * W[b] * area * q_value;
+            let basis = basis_at(xi, eta, hx, hy);
+            for r in 0..16 {
+                target[dofs[r]] += scale * basis.n[r];
+            }
+        }
+    }
+}
 
 /// Прибавить к `f` вклад распределённой нагрузки `q(x, y)` на площадке.
 ///
@@ -28,10 +69,10 @@ use crate::quadrature::{N_GAUSS, W, XI};
 /// быть обнулён вызывающим перед первым вызовом.
 ///
 /// Возвращает ошибку, если `f.len()` не совпадает с `grid.n_dofs()`.
-pub fn assemble_load(
+pub fn assemble_load<F: Fn(f64, f64) -> f64 + Sync>(
     grid: &Grid,
     patch: Patch,
-    q: impl Fn(f64, f64) -> f64,
+    q: F,
     f: &mut [f64],
 ) -> ProjectResult<()> {
     if f.len() != grid.n_dofs() {
@@ -42,54 +83,26 @@ pub fn assemble_load(
         )));
     }
     
-    // Посчитаем все подынтегральные веса квадратуры:
-    // weight[a][b] = W[a] * W[b]. Они не зависят от прямоугольника
-    // и переиспользуются для всех вкладов.
-    let mut weight = [[0.0_f64; N_GAUSS]; N_GAUSS];
-    
-    for a in 0..N_GAUSS {
-        for b in 0..N_GAUSS {
-            weight[a][b] = W[a] * W[b];
+    // Собираем список элементов, попадающих в площадку.
+    // Обход последовательный — это только проверка индексов
+    // и принадлежности, без численных операций.
+    let mut elements: Vec<(usize, usize)> = Vec::new();
+    for i in 0..grid.n_x() {
+        for j in 0..grid.n_y() {
+            if element_inside(grid, patch, i, j)? {
+                elements.push((i, j));
+            }
         }
     }
     
-    let x_lines = grid.x_lines();
-    let y_lines = grid.y_lines();
+    // Параллельно накапливаем вклады в локальные буферы,
+    // затем складываем их с содержимым `f`.
+    let partial = parallel_accumulate(&elements, grid.n_dofs(), |i, j, acc| {
+        accumulate_element_load(grid, &q, i, j, acc);
+    });
     
-    for i in 0..grid.n_x() {
-        for j in 0..grid.n_y() {
-            if !element_inside(grid, patch, i, j)? {
-                continue;
-            }
-            
-            let x0 = x_lines[i];
-            let y0 = y_lines[j];
-            let hx = x_lines[i + 1] - x0;
-            let hy = y_lines[j + 1] - y0;
-            let area = hx * hy;
-            let dofs = grid.element_dofs(i, j)?;
-            
-            for a in 0..N_GAUSS {
-                let xi = XI[a];
-                let x = x0 + hx * xi;
-                for b in 0..N_GAUSS {
-                    let eta = XI[b];
-                    let y = y0 + hy * eta;
-                    
-                    let q_value = q(x, y);
-                    if q_value == 0.0 {
-                        continue;
-                    }
-                    
-                    let scale = weight[a][b] * area * q_value;
-                    
-                    let basis = basis_at(xi, eta, hx, hy);
-                    for r in 0..16 {
-                        f[dofs[r]] += scale * basis.n[r];
-                    }
-                }
-            }
-        }
+    for (x, y) in f.iter_mut().zip(partial.iter()) {
+        *x += y;
     }
     
     Ok(())

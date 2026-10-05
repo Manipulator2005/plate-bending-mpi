@@ -11,7 +11,91 @@ use crate::basis::basis_at;
 use crate::data::{element_inside, Patch};
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
+use crate::parallel::parallel_accumulate;
 use crate::quadrature::{N_GAUSS, W, XI};
+
+/// Прибавить вклад прямоугольника `(i, j)` в `K_podushka · u`
+/// к локальному буферу `target`.
+fn accumulate_element_support_action(
+    grid: &Grid,
+    u: &[f64],
+    ks: f64,
+    i: usize,
+    j: usize,
+    target: &mut [f64],
+) {
+    let x_lines = grid.x_lines();
+    let y_lines = grid.y_lines();
+    let x0 = x_lines[i];
+    let y0 = y_lines[j];
+    let hx = x_lines[i + 1] - x0;
+    let hy = y_lines[j + 1] - y0;
+    let area = hx * hy;
+    let dofs = grid.element_dofs(i, j).expect("валидные индексы элемента");
+    
+    let mut u_local = [0.0_f64; 16];
+    for k in 0..16 {
+        u_local[k] = u[dofs[k]];
+    }
+    
+    let mut v_local = [0.0_f64; 16];
+    for a in 0..N_GAUSS {
+        let xi = XI[a];
+        for b in 0..N_GAUSS {
+            let eta = XI[b];
+            let basis = basis_at(xi, eta, hx, hy);
+            let mut w = 0.0_f64;
+            for k in 0..16 {
+                w += u_local[k] * basis.n[k];
+            }
+            if w == 0.0 {
+                continue;
+            }
+            let scale = W[a] * W[b] * area * ks * w;
+            for k in 0..16 {
+                v_local[k] += scale * basis.n[k];
+            }
+        }
+    }
+    for k in 0..16 {
+        target[dofs[k]] += v_local[k];
+    }
+}
+
+/// Прибавить вклад прямоугольника `(i, j)` в диагональ подушки
+/// к локальному буферу `target`.
+fn accumulate_element_support_diagonal(
+    grid: &Grid,
+    ks: f64,
+    i: usize,
+    j: usize,
+    target: &mut [f64],
+) {
+    let x_lines = grid.x_lines();
+    let y_lines = grid.y_lines();
+    let x0 = x_lines[i];
+    let y0 = y_lines[j];
+    let hx = x_lines[i + 1] - x0;
+    let hy = y_lines[j + 1] - y0;
+    let area = hx * hy;
+    let dofs = grid.element_dofs(i, j).expect("валидные индексы элемента");
+
+    let mut diag_local = [0.0_f64; 16];
+    for a in 0..N_GAUSS {
+        let xi = XI[a];
+        for b in 0..N_GAUSS {
+            let eta = XI[b];
+            let basis = basis_at(xi, eta, hx, hy);
+            let scale = W[a] * W[b] * area * ks;
+            for r in 0..16 {
+                diag_local[r] += scale * basis.n[r] * basis.n[r];
+            }
+        }
+    }
+    for r in 0..16 {
+        target[dofs[r]] += diag_local[r];
+    }
+}
 
 /// Прибавить к `v` вклад подушки в `K · u`.
 ///
@@ -49,57 +133,21 @@ pub fn support_action(
         return Ok(());
     }
     
-    let weight = quadrature_weights();
-    let x_lines = grid.x_lines();
-    let y_lines = grid.y_lines();
-    
-    // Значения неизвестных элемента и вклад в ответ.
-    let mut u_local = [0.0_f64; 16];
-    
+    let mut elements: Vec<(usize, usize)> = Vec::new();
     for i in 0..grid.n_x() {
         for j in 0..grid.n_y() {
-            if !element_inside(grid, patch, i, j)? {
-                continue;
-            }
-            
-            let x0 = x_lines[i];
-            let y0 = y_lines[j];
-            let hx = x_lines[i + 1] - x0;
-            let hy = y_lines[j + 1] - y0;
-            let area = hx * hy;
-            let dofs = grid.element_dofs(i, j)?;
-            
-            for k in 0..16 {
-                u_local[k] = u[dofs[k]];
-            }
-            
-            let mut v_local = [0.0_f64; 16];
-            for a in 0..N_GAUSS {
-                let xi = XI[a];
-                for b in 0..N_GAUSS {
-                    let eta = XI[b];
-                    let basis = basis_at(xi, eta, hx, hy);
-                    // Интерполированный прогиб в точке Гаусса.
-                    // Вклад подушки в производные нулевой.
-                    let mut w = 0.0_f64;
-                    for k in 0..16 {
-                        w += u_local[k] * basis.n[k];
-                    }
-                    if w == 0.0 {
-                        continue;
-                    }
-                    let scale = weight[a][b] * area * ks * w;
-                    for r in 0..16 {
-                        v_local[r] += scale * basis.n[r];
-                    }
-                }
-            }
-            for r in 0..16 {
-                v[dofs[r]] += v_local[r];
+            if element_inside(grid, patch, i, j)? {
+                elements.push((i, j));
             }
         }
     }
-    
+
+    let partial = parallel_accumulate(&elements, grid.n_dofs(), |i, j, acc| {
+        accumulate_element_support_action(grid, u, ks, i, j, acc);
+    });
+    for (x, y) in v.iter_mut().zip(partial.iter()) {
+        *x += y;
+    }
     Ok(())
 }
 
@@ -126,57 +174,22 @@ pub fn support_diagonal(
         return Ok(());
     }
     
-    let weight = quadrature_weights();
-    let x_lines = grid.x_lines();
-    let y_lines = grid.y_lines();
-    
+    let mut elements: Vec<(usize, usize)> = Vec::new();
     for i in 0..grid.n_x() {
         for j in 0..grid.n_y() {
-            if !element_inside(grid, patch, i, j)? {
-                continue;
-            }
-            
-            let x0 = x_lines[i];
-            let y0 = y_lines[j];
-            let hx = x_lines[i + 1] - x0;
-            let hy = y_lines[j + 1] - y0;
-            let area = hx * hy;
-            let dofs = grid.element_dofs(i, j)?;
-            
-            let mut diag_local = [0.0; 16];
-            for a in 0..N_GAUSS {
-                let xi = XI[a];
-                for b in 0..N_GAUSS {
-                    let eta = XI[b];
-                    let basis = basis_at(xi, eta, hx, hy);
-                    let scale = weight[a][b] * area * ks;
-                    for r in 0..16 {
-                        diag_local[r] += scale * basis.n[r] * basis.n[r];
-                    }
-                }
-            }
-            
-            for r in 0..16 {
-                diag[dofs[r]] += diag_local[r];
+            if element_inside(grid, patch, i, j)? {
+                elements.push((i, j));
             }
         }
     }
-    
-    Ok(())
-}
 
-/// Предвычислить произведение весов квадратуры `W[a] · W[b]`.
-///
-/// Вычисляется один раз за вызов и переиспользуется для всех элементов
-/// и точек — веса не зависят ни от сетки, ни от материала.
-fn quadrature_weights() -> [[f64; N_GAUSS]; N_GAUSS] {
-    let mut weight = [[0.0_f64; N_GAUSS]; N_GAUSS];
-    for a in 0..N_GAUSS {
-        for b in 0..N_GAUSS {
-            weight[a][b] = W[a] * W[b];
-        }
+    let partial = parallel_accumulate(&elements, grid.n_dofs(), |i, j, acc| {
+        accumulate_element_support_diagonal(grid, ks, i, j, acc);
+    });
+    for (x, y) in diag.iter_mut().zip(partial.iter()) {
+        *x += y;
     }
-    weight
+    Ok(())
 }
 
 #[cfg(test)]

@@ -19,6 +19,7 @@
 use crate::basis::basis_at;
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
+use crate::parallel::parallel_accumulate;
 use crate::quadrature::{N_GAUSS, W, XI};
 
 /// Матрица материала `Q` для изотропной пластины.
@@ -33,15 +34,103 @@ fn material_matrix(d: f64, nu: f64) -> [[f64; 3]; 3] {
     ]
 }
 
-/// Предвычислить произведение весов квадратуры `W[a] · W[b]`.
-fn quadrature_weights() -> [[f64; N_GAUSS]; N_GAUSS] {
-    let mut weight = [[0.0_f64; N_GAUSS]; N_GAUSS];
+/// Прибавить вклад прямоугольника `(i, j)` в `K_bending · u`
+/// к локальному буферу `target`.
+fn accumulate_element_bending_action(
+    grid: &Grid,
+    q_mat: &[[f64; 3]; 3],
+    u: &[f64],
+    i: usize,
+    j: usize,
+    target: &mut [f64],
+) {
+    let x_lines = grid.x_lines();
+    let y_lines = grid.y_lines();
+    let x0 = x_lines[i];
+    let y0 = y_lines[j];
+    let hx = x_lines[i + 1] - x0;
+    let hy = y_lines[j + 1] - y0;
+    let area = hx * hy;
+    let dofs = grid.element_dofs(i, j).expect("валидные индексы элемента");
+    
+    let mut u_local = [0.0_f64; 16];
+    for k in 0..16 {
+        u_local[k] = u[dofs[k]];
+    }
+    
+    let mut v_local = [0.0_f64; 16];
     for a in 0..N_GAUSS {
+        let xi = XI[a];
         for b in 0..N_GAUSS {
-            weight[a][b] = W[a] * W[b];
+            let eta = XI[b];
+            let basis = basis_at(xi, eta, hx, hy);
+            
+            let mut bw = [0.0_f64; 3];
+            for s in 0..16 {
+                let bs = basis.b[s];
+                bw[0] += u_local[s] * bs[0];
+                bw[1] += u_local[s] * bs[1];
+                bw[2] += u_local[s] * bs[2];
+            }
+            
+            let qbw = [
+                q_mat[0][0] * bw[0] + q_mat[0][1] * bw[1] + q_mat[0][2] * bw[2],
+                q_mat[1][0] * bw[0] + q_mat[1][1] * bw[1] + q_mat[1][2] * bw[2],
+                q_mat[2][0] * bw[0] + q_mat[2][1] * bw[1] + q_mat[2][2] * bw[2],
+            ];
+            let scale = W[a] * W[b] * area;
+            for k in 0..16 {
+                let br = basis.b[k];
+                let contribution = br[0] * qbw[0] + br[1] * qbw[1] + br[2] * qbw[2];
+                v_local[k] += scale * contribution;
+            }
         }
     }
-    weight
+    for k in 0..16 {
+        target[dofs[k]] += v_local[k];
+    }
+}
+
+/// Прибавить вклад прямоугольника `(i, j)` в диагональ изгиба
+/// к локальному буферу `target`.
+fn accumulate_element_bending_diagonal(
+    grid: &Grid,
+    q_mat: &[[f64; 3]; 3],
+    i: usize,
+    j: usize,
+    target: &mut [f64],
+) {
+    let x_lines = grid.x_lines();
+    let y_lines = grid.y_lines();
+    let x0 = x_lines[i];
+    let y0 = y_lines[j];
+    let hx = x_lines[i + 1] - x0;
+    let hy = y_lines[j + 1] - y0;
+    let area = hx * hy;
+    let dofs = grid.element_dofs(i, j).expect("валидные индексы элемента");
+    
+    let mut diag_local = [0.0_f64; 16];
+    for a in 0..N_GAUSS {
+        let xi = XI[a];
+        for b in 0..N_GAUSS {
+            let eta = XI[b];
+            let basis = basis_at(xi, eta, hx, hy);
+            let scale = W[a] * W[b] * area;
+            for r in 0..16 {
+                let br = basis.b[r];
+                let qbr = [
+                q_mat[0][0] * br[0] + q_mat[0][1] * br[1] + q_mat[0][2] * br[2],
+                q_mat[1][0] * br[0] + q_mat[1][1] * br[1] + q_mat[1][2] * br[2],
+                q_mat[2][0] * br[0] + q_mat[2][1] * br[1] + q_mat[2][2] * br[2],
+                ];
+                let entry = br[0] * qbr[0] + br[1] * qbr[1] + br[2] * qbr[2];
+                diag_local[r] += scale * entry;
+            }
+        }
+    }
+    for k in 0..16 {
+        target[dofs[k]] += diag_local[k];
+    }
 }
 
 /// Прибавить к `v` вклад изгибной жёсткости `K_bending · u`.
@@ -72,65 +161,20 @@ pub fn bending_action(
     }
 
     let q = material_matrix(d, nu);
-    let weight = quadrature_weights();
-    let x_lines = grid.x_lines();
-    let y_lines = grid.y_lines();
 
-    let mut u_local = [0.0_f64; 16];
-
+    let mut elements: Vec<(usize, usize)> = Vec::new();
     for i in 0..grid.n_x() {
         for j in 0..grid.n_y() {
-            let x0 = x_lines[i];
-            let y0 = y_lines[j];
-            let hx = x_lines[i + 1] - x0;
-            let hy = y_lines[j + 1] - y0;
-            let area = hx * hy;
-            let dofs = grid.element_dofs(i, j)?;
-
-            for k in 0..16 {
-                u_local[k] = u[dofs[k]];
-            }
-
-            let mut v_local = [0.0_f64; 16];
-            for a in 0..N_GAUSS {
-                let xi = XI[a];
-                for b in 0..N_GAUSS {
-                    let eta = XI[b];
-                    let basis = basis_at(xi, eta, hx, hy);
-
-                    // Кривизна интерполированного поля:
-                    // b(w) = Σ_s u_s · b(N_s). Компонента b[2] уже с двойкой.
-                    let mut bw = [0.0_f64; 3];
-                    for s in 0..16 {
-                        let bs = basis.b[s];
-                        bw[0] += u_local[s] * bs[0];
-                        bw[1] += u_local[s] * bs[1];
-                        bw[2] += u_local[s] * bs[2];
-                    }
-
-                    // Q · b(w) — три числа.
-                    let qbw = [
-                        q[0][0] * bw[0] + q[0][1] * bw[1] + q[0][2] * bw[2],
-                        q[1][0] * bw[0] + q[1][1] * bw[1] + q[1][2] * bw[2],
-                        q[2][0] * bw[0] + q[2][1] * bw[1] + q[2][2] * bw[2],
-                    ];
-
-                    let scale = weight[a][b] * area;
-                    for r in 0..16 {
-                        let br = basis.b[r];
-                        let contribution =
-                            br[0] * qbw[0] + br[1] * qbw[1] + br[2] * qbw[2];
-                        v_local[r] += scale * contribution;
-                    }
-                }
-            }
-
-            for r in 0..16 {
-                v[dofs[r]] += v_local[r];
-            }
+            elements.push((i, j));
         }
     }
 
+    let partial = parallel_accumulate(&elements, grid.n_dofs(), |i, j, acc| {
+        accumulate_element_bending_action(grid, &q, u, i, j, acc);
+    });
+    for (x, y) in v.iter_mut().zip(partial.iter()) {
+        *x += y;
+    }
     Ok(())
 }
 
@@ -153,46 +197,21 @@ pub fn bending_diagonal(
         )));
     }
 
-    let q = material_matrix(d, nu);
-    let weight = quadrature_weights();
-    let x_lines = grid.x_lines();
-    let y_lines = grid.y_lines();
+    let q_mat = material_matrix(d, nu);
 
+    let mut elements: Vec<(usize, usize)> = Vec::new();
     for i in 0..grid.n_x() {
         for j in 0..grid.n_y() {
-            let x0 = x_lines[i];
-            let y0 = y_lines[j];
-            let hx = x_lines[i + 1] - x0;
-            let hy = y_lines[j + 1] - y0;
-            let area = hx * hy;
-            let dofs = grid.element_dofs(i, j)?;
-
-            let mut diag_local = [0.0_f64; 16];
-            for a in 0..N_GAUSS {
-                let xi = XI[a];
-                for b in 0..N_GAUSS {
-                    let eta = XI[b];
-                    let basis = basis_at(xi, eta, hx, hy);
-                    let scale = weight[a][b] * area;
-                    for r in 0..16 {
-                        let br = basis.b[r];
-                        let qbr = [
-                            q[0][0] * br[0] + q[0][1] * br[1] + q[0][2] * br[2],
-                            q[1][0] * br[0] + q[1][1] * br[1] + q[1][2] * br[2],
-                            q[2][0] * br[0] + q[2][1] * br[1] + q[2][2] * br[2],
-                        ];
-                        let entry = br[0] * qbr[0] + br[1] * qbr[1] + br[2] * qbr[2];
-                        diag_local[r] += scale * entry;
-                    }
-                }
-            }
-
-            for r in 0..16 {
-                diag[dofs[r]] += diag_local[r];
-            }
+            elements.push((i, j));
         }
     }
 
+    let partial = parallel_accumulate(&elements, grid.n_dofs(), |i, j, acc| {
+        accumulate_element_bending_diagonal(grid, &q_mat, i, j, acc);
+    });
+    for (x, y) in diag.iter_mut().zip(partial.iter()) {
+        *x += y;
+    }
     Ok(())
 }
 
