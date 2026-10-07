@@ -7,12 +7,11 @@
 //! Функция прибавляет к вектору `f`. Перед первым вызовом `f` должен
 //! быть обнулён вызывающим. Это нужно, чтобы несколько площадок (или
 //! несколько источников вкладов вообще) можно было сложить в один вектор.
-use crate::bfs::basis_at;
+use crate::bfs::{N_GAUSS, GAUSS_POINTS, GAUSS_WEIGHTS, basis_at};
 use crate::data::{element_inside, Patch};
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
 use crate::parallel::parallel_accumulate;
-use crate::quadrature::{N_GAUSS, W, XI};
 
 /// Прибавить вклад прямоугольника `(i, j)` в локальный буфер `target`.
 ///
@@ -36,16 +35,16 @@ fn accumulate_element_load<F: Fn(f64, f64) -> f64>(
     let dofs = grid.element_dofs(i, j)?;
     
     for a in 0..N_GAUSS {
-        let xi = XI[a];
+        let xi = GAUSS_POINTS[a];
         let x = x0 + hx * xi;
         for b in 0..N_GAUSS {
-            let eta = XI[b];
+            let eta = GAUSS_POINTS[b];
             let y = y0 + hy * eta;
             let q_value = q(x, y);
             if q_value == 0.0 {
                 continue;
             }
-            let scale = W[a] * W[b] * area * q_value;
+            let scale = GAUSS_WEIGHTS[a] * GAUSS_WEIGHTS[b] * area * q_value;
             let basis = basis_at(xi, eta, hx, hy)?;
             for r in 0..16 {
                 target[dofs[r]] += scale * basis.n[r];

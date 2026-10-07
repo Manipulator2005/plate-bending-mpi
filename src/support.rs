@@ -7,12 +7,11 @@
 //!
 //! Обе функции этого модуля прибавляют к своим векторам, а обнуление 
 //! выполняет вызывающий.
-use crate::bfs::basis_at;
+use crate::bfs::{N_GAUSS, GAUSS_POINTS, GAUSS_WEIGHTS, basis_at};
 use crate::data::{element_inside, Patch};
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
 use crate::parallel::parallel_accumulate;
-use crate::quadrature::{N_GAUSS, W, XI};
 
 /// Прибавить вклад прямоугольника `(i, j)` в `K_podushka · u`
 /// к локальному буферу `target`.
@@ -40,9 +39,9 @@ fn accumulate_element_support_action(
     
     let mut v_local = [0.0_f64; 16];
     for a in 0..N_GAUSS {
-        let xi = XI[a];
+        let xi = GAUSS_POINTS[a];
         for b in 0..N_GAUSS {
-            let eta = XI[b];
+            let eta = GAUSS_POINTS[b];
             let basis = basis_at(xi, eta, hx, hy)?;
             let mut w = 0.0_f64;
             for k in 0..16 {
@@ -51,7 +50,7 @@ fn accumulate_element_support_action(
             if w == 0.0 {
                 continue;
             }
-            let scale = W[a] * W[b] * area * ks * w;
+            let scale = GAUSS_WEIGHTS[a] * GAUSS_WEIGHTS[b] * area * ks * w;
             for k in 0..16 {
                 v_local[k] += scale * basis.n[k];
             }
@@ -83,11 +82,11 @@ fn accumulate_element_support_diagonal(
 
     let mut diag_local = [0.0_f64; 16];
     for a in 0..N_GAUSS {
-        let xi = XI[a];
+        let xi = GAUSS_POINTS[a];
         for b in 0..N_GAUSS {
-            let eta = XI[b];
+            let eta = GAUSS_POINTS[b];
             let basis = basis_at(xi, eta, hx, hy)?;
-            let scale = W[a] * W[b] * area * ks;
+            let scale = GAUSS_WEIGHTS[a] * GAUSS_WEIGHTS[b] * area * ks;
             for r in 0..16 {
                 diag_local[r] += scale * basis.n[r] * basis.n[r];
             }

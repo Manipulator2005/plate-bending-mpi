@@ -13,12 +13,11 @@
 //! - [`pillow_integral`] — численный интеграл `∫ k_s · w dΩ` по подушке;
 //! - [`load_integral`] — интеграл нагрузки `∫ q dΩ` по площадке;
 //! - [`balance_residual`] — разность левой и правой части баланса.
-use crate::bfs::basis_at;
+use crate::bfs::{N_GAUSS, GAUSS_POINTS, GAUSS_WEIGHTS, basis_at};
 use crate::data::{element_inside, Patch};
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
 use crate::operator::apply_k;
-use crate::quadrature::{N_GAUSS, W, XI};
 
 /// Посчитать полный вектор реакции `r = K · d − f`.
 ///
@@ -119,15 +118,15 @@ pub fn pillow_integral(
             let dofs = grid.element_dofs(i, j)?;
             
             for a in 0..N_GAUSS {
-                let xi = XI[a];
+                let xi = GAUSS_POINTS[a];
                 for b in 0..N_GAUSS {
-                    let eta = XI[b];
+                    let eta = GAUSS_POINTS[b];
                     let basis = basis_at(xi, eta, hx, hy)?;
                     let mut w = 0.0_f64;
                     for s in 0..16 {
                         w += d_full[dofs[s]] * basis.n[s];
                     }
-                    integral += W[a] * W[b] * area * ks * w;
+                    integral += GAUSS_WEIGHTS[a] * GAUSS_WEIGHTS[b] * area * ks * w;
                 }
             }
         }
@@ -161,10 +160,10 @@ where
             let area = hx * hy;
             
             for a in 0..N_GAUSS {
-                let x = x0 + hx * XI[a];
+                let x = x0 + hx * GAUSS_POINTS[a];
                 for b in 0..N_GAUSS {
-                    let y = y0 + hy * XI[b];
-                    integral += W[a] * W[b] * area * q(x, y);
+                    let y = y0 + hy * GAUSS_POINTS[b];
+                    integral += GAUSS_WEIGHTS[a] * GAUSS_WEIGHTS[b] * area * q(x, y);
                 }
             }
         }

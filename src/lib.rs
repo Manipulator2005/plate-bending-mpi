@@ -11,7 +11,6 @@ pub mod moments;
 pub mod operator;
 pub mod parallel;
 pub mod pcg;
-pub mod quadrature;
 pub mod reactions;
 pub mod reduction;
 pub mod support;

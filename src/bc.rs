@@ -26,6 +26,19 @@
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
 
+/// Положение глобального номера в обратном отображении маски.
+///
+/// Заменяет пару сентинелов `NOT_FREE`/`NOT_FIXED`: явное перечисление
+/// не даёт перепутать «номер отсутствует» с «номер есть, позиция 0»,
+/// а компилятор заставляет обработать оба случая.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// Номер отсутствует в соответствующем списке.
+    Absent,
+    /// Номер занимает позицию `usize` в списке.
+    At(usize),
+}
+
 /// Разделение DOF на закреплённые и свободные + значения на границе.
 ///
 /// Поля индексов устроены так, чтобы быстро разложить короткий вектор
@@ -52,30 +65,43 @@ pub struct BoundaryMask {
     /// значения гладкого следа на границе.
     pub dc: Vec<f64>,
     /// Обратное отображение для свободных номеров.
-    pub free_index: Vec<usize>,
+    free_index: Vec<Place>,
     /// Обратное отображение для закреплённых номеров.
-    pub fixed_index: Vec<usize>,
+    fixed_index: Vec<Place>,
 }
 
 impl BoundaryMask {
-    /// Сентинел «номер закреплён», используется в `free_index`.
-    pub const NOT_FREE: usize = usize::MAX;
-    /// Сентинел «номер свободен», используется в `fixed_index`.
-    pub const NOT_FIXED: usize = usize::MAX;
-    
     /// Свободен ли глобальный номер `g`.
     ///
     /// Паникует, если `g >= grid.n_dofs()`. Это защита от опечаток
     /// в индексах: молча вернуть `false` здесь было бы опасно.
-    pub fn is_free(&self, g:usize) -> bool {
+    pub fn is_free(&self, g: usize) -> bool {
         assert!(g < self.free_index.len(), "номер {g} вне диапазона");
-        self.free_index[g] != Self::NOT_FREE
+        matches!(self.free_index[g], Place::At(_))
     }
     
     /// Закреплён ли глобальный номер `g`.
-    pub fn is_fixed(&self, g:usize) -> bool {
+    pub fn is_fixed(&self, g: usize) -> bool {
         assert!(g < self.fixed_index.len(), "номер {g} вне диапазона");
-        self.fixed_index[g] != Self::NOT_FIXED
+        matches!(self.fixed_index[g], Place::At(_))
+    }
+    
+    /// Позиция номера `g` в `free`, если он там есть.
+    pub fn free_position(&self, g: usize) -> Option<usize> {
+        assert!(g < self.free_index.len(), "номер {g} вне диапазона");
+        match self.free_index[g] {
+            Place::At(i) => Some(i),
+            Place::Absent => None,
+        }
+    }
+    
+    /// Позиция номера `g` в `fixed`, если он там есть.
+    pub fn fixed_position(&self, g: usize) -> Option<usize> {
+        assert!(g < self.fixed_index.len(), "номер {g} вне диапазона");
+        match self.fixed_index[g] {
+            Place::At(i) => Some(i),
+            Place::Absent => None,
+        }
     }
     
     /// Разложить короткий вектор свободных неизвестных в полный.
@@ -85,14 +111,14 @@ impl BoundaryMask {
     /// `self.free_index.len()`.
     ///
     /// Паникует, если `x_short.len() != self.free.len()`.
-    pub fn expand(&self, x_short: &[f64]) -> Vec<f64> {
-        assert_eq!(
-            x_short.len(),
-            self.free.len(),
-            "длина короткого вектора {} не совпадает с числом свободных {}",
-            x_short.len(),
-            self.free.len(),
-        );
+    pub fn expand(&self, x_short: &[f64]) -> ProjectResult<Vec<f64>> {
+        if x_short.len() != self.free.len() {
+            return Err(ProjectError::DimensionMismatch(format!(
+                "длина короткого вектора {} не совпадает с числом свободных {}",
+                x_short.len(),
+                self.free.len(),
+            )));
+        }
         let mut full = vec![0.0_f64; self.free_index.len()];
         for (i, &g) in self.free.iter().enumerate() {
             full[g] = x_short[i];
@@ -100,7 +126,7 @@ impl BoundaryMask {
         for (i, &g) in self.fixed.iter().enumerate() {
             full[g] = self.dc[i];
         }
-        full
+        Ok(full)
     }
     
     /// Взять из полного вектора компоненты, отвечающие свободным номерам.
@@ -109,15 +135,15 @@ impl BoundaryMask {
     /// `self.free.len()`.
     ///
     /// Паникует, если `y_full.len() != self.free_index.len()`.
-    pub fn restrict(&self, y_full: &[f64]) -> Vec<f64> {
-        assert_eq!(
-            y_full.len(),
-            self.free_index.len(),
-            "длина полного вектора {} не совпадает с числом DOF {}",
-            y_full.len(),
-            self.free_index.len(),
-        );
-        self.free.iter().map(|&g| y_full[g]).collect()
+    pub fn restrict(&self, y_full: &[f64]) -> ProjectResult<Vec<f64>> {
+        if y_full.len() != self.free_index.len() {
+            return Err(ProjectError::DimensionMismatch(format!(
+                "длина полного вектора {} не совпадает с числом DOF {}",
+                y_full.len(),
+                self.free_index.len(),
+            )));
+        }
+        Ok(self.free.iter().map(|&g| y_full[g]).collect())
     }
 }
 
@@ -180,8 +206,8 @@ where
     let mut free = Vec::<usize>::new();
     let mut fixed = Vec::<usize>::new();
     let mut dc = Vec::<f64>::new();
-    let mut free_index = vec![BoundaryMask::NOT_FREE; n_dofs];
-    let mut fixed_index = vec![BoundaryMask::NOT_FIXED; n_dofs];
+    let mut free_index = vec![Place::Absent; n_dofs];
+    let mut fixed_index = vec![Place::Absent; n_dofs];
     
     for i in 0..=nx {
         for j in 0..=ny {
@@ -194,7 +220,7 @@ where
             if !on_left && !on_right && !on_bottom && !on_top {
                 for d in 0..4 {
                     let g = 4 * grid.node(i, j).expect("узел внутри сетки") + d;
-                    free_index[g] = free.len();
+                    free_index[g] = Place::At(free.len()); 
                     free.push(g);
                 }
                 continue;
@@ -224,11 +250,11 @@ where
             for d in 0..4 {
                 let g = base + d;
                 if components_fixed[d] {
-                    fixed_index[g] = fixed.len();
+                    fixed_index[g] = Place::At(fixed.len());
                     fixed.push(g);
                     dc.push(trace_values[d]);
                 } else {
-                    free_index[g] = free.len();
+                    free_index[g] = Place::At(free.len());
                     free.push(g);
                 }
             }
@@ -410,10 +436,10 @@ mod tests {
         let mask = hinge_mask(grid);
 
         for (i, &g) in mask.free.iter().enumerate() {
-            assert_eq!(mask.free_index[g], i);
+            assert_eq!(mask.free_position(g), Some(i));
         }
         for (i, &g) in mask.fixed.iter().enumerate() {
-            assert_eq!(mask.fixed_index[g], i);
+            assert_eq!(mask.fixed_position(g), Some(i));
             assert_eq!(mask.dc[i], 0.0, "в базовой маске dc должно быть нулём");
         }
     }
@@ -428,9 +454,9 @@ mod tests {
         let x_short: Vec<f64> = (0..mask.free.len())
             .map(|i| ((i as f64) * 0.37).sin())
             .collect();
-        let full = mask.expand(&x_short);
+        let full = mask.expand(&x_short).unwrap();
         assert_eq!(full.len(), grid.n_dofs());
-        let back = mask.restrict(&full);
+        let back = mask.restrict(&full).unwrap();
         for (a, b) in x_short.iter().zip(back.iter()) {
             assert!((a - b).abs() < 1e-15, "несовпадение: {a} vs {b}");
         }
@@ -451,14 +477,14 @@ mod tests {
         // Угол (0, 0): w = 0, w_x = 0, w_y = 0, w_xy закреплена не будет.
         let base = 4 * grid.node(0, 0).unwrap();
         // w в (0,0) закреплено, dc = 0.
-        let dc_idx = mask.fixed_index[base];
+        let dc_idx = mask.fixed_position(base).unwrap();
         assert_eq!(mask.dc[dc_idx], 0.0);
 
         // Угол (4, 4) = (1, 1): w = 2, w_x = 2, w_y = 2.
         let base = 4 * grid.node(4, 4).unwrap();
-        let dc_w = mask.fixed_index[base];
-        let dc_wx = mask.fixed_index[base + 1];
-        let dc_wy = mask.fixed_index[base + 2];
+        let dc_w  = mask.fixed_position(base).unwrap();
+        let dc_wx = mask.fixed_position(base + 1).unwrap();
+        let dc_wy = mask.fixed_position(base + 2).unwrap();
         assert!((mask.dc[dc_w] - 2.0).abs() < 1e-14);
         assert!((mask.dc[dc_wx] - 2.0).abs() < 1e-14);
         assert!((mask.dc[dc_wy] - 2.0).abs() < 1e-14);
@@ -466,16 +492,16 @@ mod tests {
         // Узел на нижнем крае, i = 2, j = 0: x = 0.5, y = 0.
         // w = 0.25, w_x = 1.
         let base = 4 * grid.node(2, 0).unwrap();
-        let dc_w = mask.fixed_index[base];
-        let dc_wx = mask.fixed_index[base + 1];
+        let dc_w = mask.fixed_position(base).unwrap();
+        let dc_wx = mask.fixed_position(base + 1).unwrap();
         assert!((mask.dc[dc_w] - 0.25).abs() < 1e-14);
         assert!((mask.dc[dc_wx] - 1.0).abs() < 1e-14);
 
         // Узел на левом крае, i = 0, j = 2: x = 0, y = 0.5.
         // w = 0.25, w_y = 1.
         let base = 4 * grid.node(0, 2).unwrap();
-        let dc_w = mask.fixed_index[base];
-        let dc_wy = mask.fixed_index[base + 2];
+        let dc_w = mask.fixed_position(base).unwrap();
+        let dc_wy = mask.fixed_position(base + 2).unwrap();
         assert!((mask.dc[dc_w] - 0.25).abs() < 1e-14);
         assert!((mask.dc[dc_wy] - 1.0).abs() < 1e-14);
     }

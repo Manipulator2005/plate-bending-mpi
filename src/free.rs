@@ -18,22 +18,14 @@ use crate::operator::{apply_k, apply_k_diagonal};
 
 /// Применить `K_ff` к короткому вектору свободных неизвестных.
 ///
-/// Работает в два шага:
+/// Результат записывается в `out` длины `mask.free.len()`. Такой
+/// интерфейс позволяет вызывать оператор в цикле решателя без
+/// аллокации выходного вектора на каждой итерации.
 ///
-/// 1. `x_short` раскладывается в полный вектор `u_full` через
-///    [`BoundaryMask::expand`]. На закреплённых номерах окажутся
-///    значения `dc` из маски — в базовом варианте это нули.
-/// 2. К `u_full` применяется полная `K = K_bending + K_pillow`.
-///    Из результата берутся компоненты на свободных номерах.
-///
-/// Математически полученный `y_short` равен `K_ff · x_short + K_fc · dc`.
-/// В базовом варианте `dc = 0`, поэтому просто `K_ff · x_short`.
-/// Слагаемое `K_fc · dc` в правой части компенсируется в
-/// [`reduced_rhs`], поэтому итоговая система даёт корректное решение
-/// `d_f` при ненулевом граничном следе\.
-///
-/// Возвращает ошибку, если длина `x_short` не совпадает с
-/// числом свободных неизвестных в `mask`.
+/// Важно: на закреплённых номерах полагаются нули, а не `dc`
+/// из маски. Иначе оператор дал бы `K_ff·x + K_fc·d_c`, а слагаемое
+/// `K_fc·d_c` уже вычитается в правой части [`reduced_rhs`] —
+/// при ненулевом граничном следе оно вычлось бы дважды.
 pub fn apply_free(
     grid: &Grid,
     d: f64,
@@ -42,8 +34,9 @@ pub fn apply_free(
     pillow: Patch,
     mask: &BoundaryMask,
     x_short: &[f64],
+    out: &mut [f64],
     nthreads: usize,
-) -> ProjectResult<Vec<f64>> {
+) -> ProjectResult<()> {
     if x_short.len() != mask.free.len() {
         return Err(ProjectError::InvalidArgs(format!(
             "длина x_short = {}, ожидалось {} (число свободных DOF)",
@@ -52,11 +45,26 @@ pub fn apply_free(
         )));
     }
     
-    let mut u_full = mask.expand(x_short);
-    let mut y_full = vec![0.0f64; grid.n_dofs()];
+    if out.len() != mask.free.len() {
+        return Err(ProjectError::InvalidArgs(format!(
+            "длина out = {}, ожидалось {} (число свободных DOF)",
+            out.len(),
+            mask.free.len()
+        )));
+    }
+    
+    let mut u_full = vec![0.0_f64; grid.n_dofs()];
+    for (i, &g) in mask.free.iter().enumerate() {
+        u_full[g] = x_short[i];
+    }
+
+    let mut y_full = vec![0.0_f64; grid.n_dofs()];
     apply_k(grid, d, nu, ks, pillow, &u_full, &mut y_full, nthreads)?;
-    u_full.clear();
-    Ok(mask.restrict(&y_full))
+
+    for (i, &g) in mask.free.iter().enumerate() {
+        out[i] = y_full[g];
+    }
+    Ok(())
 }
 
 /// Собрать правую часть укороченной системы `K_ff · d_f = b_short`.
@@ -93,7 +101,7 @@ pub fn reduced_rhs(
     }
     
     // Полный вектор: свободные — нули, закреплённые — dc.
-    let u_full = mask.expand(&vec![0.0_f64; mask.free.len()]);
+    let u_full = mask.expand(&vec![0.0_f64; mask.free.len()])?;
     
     let mut k_dc = vec![0.0_f64; grid.n_dofs()];
     apply_k(grid, d, nu, ks, pillow, &u_full, &mut k_dc, nthreads)?;
@@ -103,7 +111,7 @@ pub fn reduced_rhs(
     for i in 0..grid.n_dofs() {
         b_full[i] = f_full[i] - k_dc[i];
     }
-    Ok(mask.restrict(&b_full))
+    mask.restrict(&b_full)
 }
 
 /// Вырезать из полной диагонали `K` компоненты на свободных номерах.
@@ -124,16 +132,25 @@ pub fn free_diagonal(
 ) -> ProjectResult<Vec<f64>> {
     let mut diag_full = vec![0.0_f64; grid.n_dofs()];
     apply_k_diagonal(grid, d, nu, ks, pillow, &mut diag_full, nthreads)?;
-    Ok(mask.restrict(&diag_full))
+    mask.restrict(&diag_full)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{apply_free, free_diagonal, reduced_rhs};
-    use crate::bc::hinge_mask;
+    use crate::bc::{hinge_mask, BoundaryMask};
     use crate::data::Data;
     use crate::load::assemble_load;
-
+    
+    fn op(data: &Data, mask: &BoundaryMask, x: &[f64]) -> Vec<f64> {
+        let mut out = vec![0.0; mask.free.len()];
+        apply_free(
+            data.grid(), data.flexural(), data.nu(), data.ks(),
+            data.pillow(), mask, x, &mut out, 1,
+        ).unwrap();
+        out
+    }
+    
     /// Вспомогательное: короткий вектор детерминированных значений.
     fn short_vector(n: usize) -> Vec<f64> {
         (0..n).map(|i| ((i as f64) * 0.23).sin()).collect()
@@ -155,44 +172,13 @@ mod tests {
         let alpha = 0.7_f64;
         let beta = -1.3_f64;
 
-        let ku = apply_free(
-            grid,
-            data.flexural(),
-            data.nu(),
-            data.ks(),
-            data.pillow(),
-            &mask,
-            &u,
-            1,
-        )
-        .unwrap();
-        let kv = apply_free(
-            grid,
-            data.flexural(),
-            data.nu(),
-            data.ks(),
-            data.pillow(),
-            &mask,
-            &v,
-            1, 
-        )
-        .unwrap();
+        let ku = op(&data, &mask, &u);
+        let kv = op(&data, &mask, &v);
 
         let combo: Vec<f64> = (0..mask.free.len())
             .map(|i| alpha * u[i] + beta * v[i])
             .collect();
-        let kc = apply_free(
-            grid,
-            data.flexural(),
-            data.nu(),
-            data.ks(),
-            data.pillow(),
-            &mask,
-            &combo,
-            1, 
-        )
-        .unwrap();
-
+        let kc = op(&data, &mask, &combo);
         for i in 0..mask.free.len() {
             let expected = alpha * ku[i] + beta * kv[i];
             let diff = (kc[i] - expected).abs();
@@ -213,29 +199,8 @@ mod tests {
             .map(|i| ((i as f64) * 0.11).cos())
             .collect();
 
-        let ku = apply_free(
-            grid,
-            data.flexural(),
-            data.nu(),
-            data.ks(),
-            data.pillow(),
-            &mask,
-            &u,
-            1, 
-        )
-        .unwrap();
-        let kv = apply_free(
-            grid,
-            data.flexural(),
-            data.nu(),
-            data.ks(),
-            data.pillow(),
-            &mask,
-            &v,
-            1, 
-        )
-        .unwrap();
-
+        let ku = op(&data, &mask, &u);
+        let kv = op(&data, &mask, &v);
         let lhs: f64 = u.iter().zip(kv.iter()).map(|(a, b)| a * b).sum();
         let rhs: f64 = v.iter().zip(ku.iter()).map(|(a, b)| a * b).sum();
         let norm = lhs.abs().max(rhs.abs()).max(1.0);
@@ -254,17 +219,7 @@ mod tests {
         let mask = hinge_mask(grid);
 
         let zero = vec![0.0_f64; mask.free.len()];
-        let result = apply_free(
-            grid,
-            data.flexural(),
-            data.nu(),
-            data.ks(),
-            data.pillow(),
-            &mask,
-            &zero,
-            1, 
-        )
-        .unwrap();
+        let result = op(&data, &mask, &zero);
         assert!(result.iter().all(|v| v.abs() < 1e-15));
     }
 
@@ -334,7 +289,7 @@ mod tests {
 
         // Ручной расчёт: u_full = 0 на free, dc на fixed.
         let zero = vec![0.0_f64; mask.free.len()];
-        let u_full = mask.expand(&zero);
+        let u_full = mask.expand(&zero).unwrap();
         let mut k_dc = vec![0.0_f64; grid.n_dofs()];
         apply_k(
             grid,
@@ -484,28 +439,8 @@ mod tests {
             .map(|i| ((i as f64) * 0.53).cos())
             .collect();
 
-        let kv1 = apply_free(
-            grid,
-            data.flexural(),
-            data.nu(),
-            data.ks(),
-            data.pillow(),
-            &mask,
-            &v1,
-            1,
-        )
-        .unwrap();
-        let kv2 = apply_free(
-            grid,
-            data.flexural(),
-            data.nu(),
-            data.ks(),
-            data.pillow(),
-            &mask,
-            &v2,
-            1,
-        )
-        .unwrap();
+        let kv1 = op(&data, &mask, &v1);
+        let kv2 = op(&data, &mask, &v2);
 
         let lhs: f64 = v1.iter().zip(kv2.iter()).map(|(a, b)| a * b).sum();
         let rhs: f64 = v2.iter().zip(kv1.iter()).map(|(a, b)| a * b).sum();
@@ -527,18 +462,12 @@ mod tests {
         let grid = data.grid();
         let mask = hinge_mask(grid);
 
-        let short_wrong = vec![0.0_f64; mask.free.len() + 1];
+        let x_ok = vec![0.0_f64; mask.free.len()];
+        let mut out_wrong = vec![0.0_f64; mask.free.len() + 1];
         assert!(apply_free(
-            grid,
-            data.flexural(),
-            data.nu(),
-            data.ks(),
-            data.pillow(),
-            &mask,
-            &short_wrong,
-            1,
-        )
-        .is_err());
+            grid, data.flexural(), data.nu(), data.ks(), data.pillow(),
+            &mask, &x_ok, &mut out_wrong, 1,
+        ).is_err());
 
         let full_wrong = vec![0.0_f64; grid.n_dofs() + 1];
         assert!(reduced_rhs(
@@ -552,5 +481,6 @@ mod tests {
             1,
         )
         .is_err());
+        
     }
 }
