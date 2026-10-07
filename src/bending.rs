@@ -1,346 +1,333 @@
-//! Изгибная жёсткость BFS-элемента: `K_bending · u` и её диагональ.
-//!
-//! **Временный файл-заглушка.** Когда участник 1 передаст свою
-//! реализацию, этот модуль заменяется на его, а `operator.rs` остаётся
-//! без изменений — сигнатуры согласованы.
-//!
-//! Математика — guide §10–§11: элементная матрица жёсткости равна
-//! `K[r, s] = ∫_e b(N_r)^T Q b(N_s) dΩ`, интеграл считается
-//! квадратурой Гаусса 4 × 4. Матрица материала изотропной пластины:
-//! 
-//! Q = D · [ 1    ν     0       ]
-//!         [ ν    1     0       ]
-//!         [ 0    0     (1 - ν)/2 ]
-//!
-//! Множитель `(1 - ν)/2` (а не `1 - ν`) — потому что в векторе
-//! `b(N) = (N_xx, N_yy, 2·N_xy)` уже сидит двойка при смешанной
-//! производной.
-
-use crate::basis::basis_at;
-use crate::errors::{ProjectError, ProjectResult};
+use crate::bfs::{GAUSS_POINTS, GAUSS_WEIGHTS, basis_at};
+use crate::errors::ProjectError;
+use crate::errors::ProjectResult;
 use crate::grid::Grid;
-use crate::parallel::parallel_accumulate;
-use crate::quadrature::{N_GAUSS, W, XI};
+use crate::reduction::chunk_idx;
+use rayon::prelude::*;
 
-/// Матрица материала `Q` для изотропной пластины.
-///
-/// `D` — изгибная жёсткость, `nu` — коэффициент Пуассона. Возвращает
-/// 3 × 3 таблицу, готовую к умножению на `b(N)`. Матрица симметричная.
-fn material_matrix(d: f64, nu: f64) -> [[f64; 3]; 3] {
+/// Локальная матрица 16×16 одного прямоугольника
+pub type LocalMatrix = [[f64; 16]; 16];
+
+/// Матрица материала Q, действующая на (w_xx, w_yy, 2w_xy)
+pub fn material(flexural: f64, nu: f64) -> [[f64; 3]; 3] {
     [
-        [d, d * nu, 0.0],
-        [d * nu, d, 0.0],
-        [0.0, 0.0, d * (1.0 - nu) / 2.0],
+        [flexural, flexural * nu, 0.0],
+        [flexural * nu, flexural, 0.0],
+        [0.0, 0.0, flexural * (1.0 - nu) / 2.0],
     ]
 }
 
-/// Прибавить вклад прямоугольника `(i, j)` в `K_bending · u`
-/// к локальному буферу `target`.
-fn accumulate_element_bending_action(
-    grid: &Grid,
-    q_mat: &[[f64; 3]; 3],
-    u: &[f64],
-    i: usize,
-    j: usize,
-    target: &mut [f64],
-) {
-    let x_lines = grid.x_lines();
-    let y_lines = grid.y_lines();
-    let x0 = x_lines[i];
-    let y0 = y_lines[j];
-    let hx = x_lines[i + 1] - x0;
-    let hy = y_lines[j + 1] - y0;
-    let area = hx * hy;
-    let dofs = grid.element_dofs(i, j).expect("валидные индексы элемента");
-    
-    let mut u_local = [0.0_f64; 16];
-    for k in 0..16 {
-        u_local[k] = u[dofs[k]];
+fn mul3(q: &[[f64; 3]; 3], b: &[f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|i| q[i][0] * b[0] + q[i][1] * b[1] + q[i][2] * b[2])
+}
+
+fn dot3(a: &[f64; 3], b: &[f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn check_material(flexural: f64, nu: f64) -> ProjectResult<()> {
+    if !flexural.is_finite() || flexural <= 0.0 || !(-1.0 < nu && nu < 0.5) {
+        return Err(ProjectError::InvalidArgs(
+            "Изгибная жёсткость должна быть положительной, а коэффициент Пуассона лежать в (−1, 1/2)".into(),
+        ));
     }
-    
-    let mut v_local = [0.0_f64; 16];
-    for a in 0..N_GAUSS {
-        let xi = XI[a];
-        for b in 0..N_GAUSS {
-            let eta = XI[b];
-            let basis = basis_at(xi, eta, hx, hy);
-            
-            let mut bw = [0.0_f64; 3];
-            for s in 0..16 {
-                let bs = basis.b[s];
-                bw[0] += u_local[s] * bs[0];
-                bw[1] += u_local[s] * bs[1];
-                bw[2] += u_local[s] * bs[2];
-            }
-            
-            let qbw = [
-                q_mat[0][0] * bw[0] + q_mat[0][1] * bw[1] + q_mat[0][2] * bw[2],
-                q_mat[1][0] * bw[0] + q_mat[1][1] * bw[1] + q_mat[1][2] * bw[2],
-                q_mat[2][0] * bw[0] + q_mat[2][1] * bw[1] + q_mat[2][2] * bw[2],
-            ];
-            let scale = W[a] * W[b] * area;
-            for k in 0..16 {
-                let br = basis.b[k];
-                let contribution = br[0] * qbw[0] + br[1] * qbw[1] + br[2] * qbw[2];
-                v_local[k] += scale * contribution;
+    Ok(())
+}
+
+/// Изгибная жёсткость одного прямоугольника и её диагональ
+pub fn bending_matrix(
+    hx: f64,
+    hy: f64,
+    flexural: f64,
+    nu: f64,
+) -> ProjectResult<(LocalMatrix, [f64; 16])> {
+    check_material(flexural, nu)?;
+    let q = material(flexural, nu);
+    let mut k = [[0.0; 16]; 16];
+    for (&xi, &wa) in GAUSS_POINTS.iter().zip(&GAUSS_WEIGHTS) {
+        for (&eta, &wb) in GAUSS_POINTS.iter().zip(&GAUSS_WEIGHTS) {
+            let basis = basis_at(xi, eta, hx, hy)?;
+            let weight = wa * wb * hx * hy;
+            for (s, bs) in basis.b.iter().enumerate() {
+                let qb = mul3(&q, bs);
+                for (r, br) in basis.b.iter().enumerate().take(s + 1) {
+                    let value = weight * dot3(br, &qb);
+                    k[r][s] += value;
+                    if r != s {
+                        k[s][r] += value;
+                    }
+                }
             }
         }
     }
-    for k in 0..16 {
-        target[dofs[k]] += v_local[k];
-    }
+    let diagonal = std::array::from_fn(|r| k[r][r]);
+    Ok((k, diagonal))
 }
 
-/// Прибавить вклад прямоугольника `(i, j)` в диагональ изгиба
-/// к локальному буферу `target`.
-fn accumulate_element_bending_diagonal(
-    grid: &Grid,
-    q_mat: &[[f64; 3]; 3],
-    i: usize,
-    j: usize,
-    target: &mut [f64],
-) {
-    let x_lines = grid.x_lines();
-    let y_lines = grid.y_lines();
-    let x0 = x_lines[i];
-    let y0 = y_lines[j];
-    let hx = x_lines[i + 1] - x0;
-    let hy = y_lines[j + 1] - y0;
-    let area = hx * hy;
-    let dofs = grid.element_dofs(i, j).expect("валидные индексы элемента");
-    
-    let mut diag_local = [0.0_f64; 16];
-    for a in 0..N_GAUSS {
-        let xi = XI[a];
-        for b in 0..N_GAUSS {
-            let eta = XI[b];
-            let basis = basis_at(xi, eta, hx, hy);
-            let scale = W[a] * W[b] * area;
-            for r in 0..16 {
-                let br = basis.b[r];
-                let qbr = [
-                q_mat[0][0] * br[0] + q_mat[0][1] * br[1] + q_mat[0][2] * br[2],
-                q_mat[1][0] * br[0] + q_mat[1][1] * br[1] + q_mat[1][2] * br[2],
-                q_mat[2][0] * br[0] + q_mat[2][1] * br[1] + q_mat[2][2] * br[2],
-                ];
-                let entry = br[0] * qbr[0] + br[1] * qbr[1] + br[2] * qbr[2];
-                diag_local[r] += scale * entry;
+/// K_e u_e одного прямоугольника, посчитанное в точках Гаусса без матрицы
+pub fn element_bending_action(
+    hx: f64,
+    hy: f64,
+    flexural: f64,
+    nu: f64,
+    u: &[f64; 16],
+) -> ProjectResult<[f64; 16]> {
+    let q = material(flexural, nu);
+    let mut out = [0.0; 16];
+    for (&xi, &wa) in GAUSS_POINTS.iter().zip(&GAUSS_WEIGHTS) {
+        for (&eta, &wb) in GAUSS_POINTS.iter().zip(&GAUSS_WEIGHTS) {
+            let basis = basis_at(xi, eta, hx, hy)?;
+            let mut curvature = [0.0; 3];
+            for (us, bs) in u.iter().zip(&basis.b) {
+                for c in 0..3 {
+                    curvature[c] += us * bs[c];
+                }
+            }
+            let moment = mul3(&q, &curvature);
+            let weight = wa * wb * hx * hy;
+            for (o, br) in out.iter_mut().zip(&basis.b) {
+                *o += weight * dot3(br, &moment);
             }
         }
     }
-    for k in 0..16 {
-        target[dofs[k]] += diag_local[k];
-    }
+    Ok(out)
 }
 
-/// Прибавить к `v` вклад изгибной жёсткости `K_bending · u`.
-///
-/// Функция прибавляет к `v`, обнуление делает вызывающий (тот же
-/// принцип, что у `assemble_load` и `support_action`).
-///
-/// Возвращает ошибку, если длины `u` и `v` не равны `grid.n_dofs()`.
+pub fn assemble_elements<F>(
+    grid: &Grid,
+    nchunks: usize,
+    out: &mut [f64],
+    local: F,
+) -> ProjectResult<()>
+where
+    F: Fn(usize, usize, &[usize; 16]) -> ProjectResult<[f64; 16]> + Sync,
+{
+    let n = grid.n_dofs();
+    if out.len() != n {
+        return Err(ProjectError::DimensionMismatch(format!(
+            "assembly expects a vector of length {n}, got {}",
+            out.len()
+        )));
+    }
+    if nchunks == 0 {
+        return Err(ProjectError::InvalidArgs(
+            "number of chunks must be positive".into(),
+        ));
+    }
+    let n_x = grid.n_x();
+    let n_elem = n_x * grid.n_y();
+    let buffers = (0..nchunks)
+        .into_par_iter()
+        .map(|c| {
+            let mut buf = vec![0.0; n];
+            for e in chunk_idx(c, n_elem, nchunks) {
+                let (i, j) = (e % n_x, e / n_x);
+                let dofs = grid.element_dofs(i, j)?;
+                let values = local(i, j, &dofs)?;
+                for (&g, v) in dofs.iter().zip(values) {
+                    buf[g] += v;
+                }
+            }
+            Ok(buf)
+        })
+        .collect::<ProjectResult<Vec<Vec<f64>>>>()?;
+    out.par_iter_mut().enumerate().for_each(|(g, o)| {
+        *o += buffers.iter().map(|buf| buf[g]).sum::<f64>();
+    });
+    Ok(())
+}
+
 pub fn bending_action(
     grid: &Grid,
-    d: f64,
+    flexural: f64,
     nu: f64,
     u: &[f64],
     v: &mut [f64],
+    nthreads: usize,
 ) -> ProjectResult<()> {
-    let expected = grid.n_dofs();
-    if u.len() != expected {
-        return Err(ProjectError::InvalidArgs(format!(
-            "вектор u имеет длину {}, ожидалось {expected} (n_dofs)",
+    check_material(flexural, nu)?;
+    if u.len() != grid.n_dofs() {
+        return Err(ProjectError::DimensionMismatch(format!(
+            "bending action expects u of length {}, got {}",
+            grid.n_dofs(),
             u.len()
         )));
     }
-    if v.len() != expected {
-        return Err(ProjectError::InvalidArgs(format!(
-            "вектор v имеет длину {}, ожидалось {expected} (n_dofs)",
-            v.len()
-        )));
-    }
-
-    let q = material_matrix(d, nu);
-
-    let mut elements: Vec<(usize, usize)> = Vec::new();
-    for i in 0..grid.n_x() {
-        for j in 0..grid.n_y() {
-            elements.push((i, j));
-        }
-    }
-
-    let partial = parallel_accumulate(&elements, grid.n_dofs(), |i, j, acc| {
-        accumulate_element_bending_action(grid, &q, u, i, j, acc);
-    });
-    for (x, y) in v.iter_mut().zip(partial.iter()) {
-        *x += y;
-    }
-    Ok(())
+    assemble_elements(grid, nthreads, v, |i, j, dofs| {
+        let local = std::array::from_fn(|r| u[dofs[r]]);
+        element_bending_action(grid.h_xi(i)?, grid.h_yi(j)?, flexural, nu, &local)
+    })
 }
 
-/// Прибавить к `diag` диагональ изгибной жёсткости.
-///
-/// Диагональный элемент равен `∫_e b(N_r)^T Q b(N_r) dΩ`.
-///
-/// Возвращает ошибку, если длина `diag` не равна `grid.n_dofs()`.
 pub fn bending_diagonal(
     grid: &Grid,
-    d: f64,
+    flexural: f64,
     nu: f64,
     diag: &mut [f64],
+    nthreads: usize,
 ) -> ProjectResult<()> {
-    let expected = grid.n_dofs();
-    if diag.len() != expected {
-        return Err(ProjectError::InvalidArgs(format!(
-            "вектор diag имеет длину {}, ожидалось {expected} (n_dofs)",
-            diag.len()
-        )));
-    }
-
-    let q_mat = material_matrix(d, nu);
-
-    let mut elements: Vec<(usize, usize)> = Vec::new();
-    for i in 0..grid.n_x() {
-        for j in 0..grid.n_y() {
-            elements.push((i, j));
-        }
-    }
-
-    let partial = parallel_accumulate(&elements, grid.n_dofs(), |i, j, acc| {
-        accumulate_element_bending_diagonal(grid, &q_mat, i, j, acc);
-    });
-    for (x, y) in diag.iter_mut().zip(partial.iter()) {
-        *x += y;
-    }
-    Ok(())
+    assemble_elements(grid, nthreads, diag, |i, j, _| {
+        Ok(bending_matrix(grid.h_xi(i)?, grid.h_yi(j)?, flexural, nu)?.1)
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{bending_action, bending_diagonal};
-    use crate::data::Data;
+    use super::*;
 
-    /// Изгиб плоского подъёма `w = 1` тождественно нулевой:
-    /// кривизны постоянного поля равны нулю, поэтому
-    /// `bending_action` ничего не прибавляет.
-    #[test]
-    fn bending_of_flat_lift_is_zero() {
-        let data = Data::stage_one().expect("данные первого опыта");
-        let grid = data.grid();
-
-        let mut u = vec![0.0_f64; grid.n_dofs()];
-        for idx in (0..u.len()).step_by(4) {
-            u[idx] = 1.0;
-        }
-
-        let mut v = vec![0.0_f64; grid.n_dofs()];
-        bending_action(grid, data.flexural(), data.nu(), &u, &mut v)
-            .expect("изгиб плоского поля");
-
-        let max_abs = v.iter().fold(0.0_f64, |acc, x| acc.max(x.abs()));
-        assert!(
-            max_abs < 1e-12,
-            "изгиб плоского подъёма должен быть нулевым, максимум = {max_abs}"
-        );
+    fn close(got: f64, want: f64, tol: f64) -> bool {
+        (got - want).abs() / want.abs().max(1.0) <= tol
     }
 
-    /// Диагональ изгиба строго положительна на всех DOF:
-    /// на плоском подъёме нет вклада только у w-компонент, но диагональ
-    /// собирается отдельно и по вторым производным тоже положительна.
+    fn stage_one() -> Grid {
+        Grid::new(&[0.0, 0.2, 0.5, 0.8, 1.0], &[0.0, 0.25, 0.5, 0.75, 1.0]).unwrap()
+    }
+
+    fn mat_vec(k: &LocalMatrix, u: &[f64; 16]) -> [f64; 16] {
+        std::array::from_fn(|r| (0..16).map(|s| k[r][s] * u[s]).sum())
+    }
+
     #[test]
-    fn bending_diagonal_is_positive() {
-        let data = Data::stage_one().expect("данные первого опыта");
-        let grid = data.grid();
+    fn one_gauss_point_matches_the_guide() {
+        let xi = GAUSS_POINTS[0];
+        let basis = basis_at(xi, xi, 1.0, 1.0).unwrap();
+        let [nxx, nyy, nxy2] = basis.b[0];
+        assert!(close(nxx, -5.09555240775, 1e-10));
+        assert!(close(nyy, -5.09555240775, 1e-10));
+        assert!(close(nxy2 / 2.0, 0.15028522163, 1e-10));
+        let integrand = dot3(&basis.b[0], &mul3(&material(1.0, 0.3), &basis.b[0]));
+        assert!(close(integrand, 67.53972119, 1e-9));
+        let contribution = GAUSS_WEIGHTS[0] * GAUSS_WEIGHTS[0] * integrand;
+        assert!(close(contribution, 2.04312711, 1e-8));
+    }
 
-        let mut diag = vec![0.0_f64; grid.n_dofs()];
-        bending_diagonal(grid, data.flexural(), data.nu(), &mut diag)
-            .expect("диагональ изгиба");
-
-        for (idx, value) in diag.iter().enumerate() {
-            assert!(
-                *value > 0.0,
-                "диагональ изгиба в {idx} не положительна: {value}"
-            );
+    #[test]
+    fn unit_square_cells_match_exact_fractions() {
+        let (k, diag) = bending_matrix(1.0, 1.0, 1.0, 0.3).unwrap();
+        assert!(close(k[0][0], 2064.0 / 175.0, 1e-12));
+        assert!(close(k[0][4], -1014.0 / 175.0, 1e-12));
+        assert!(close(k[0][1], 121.0 / 35.0, 1e-12));
+        for r in 0..16 {
+            assert_eq!(diag[r], k[r][r]);
+            for (s, row) in k.iter().enumerate() {
+                assert_eq!(k[r][s], row[r]);
+            }
         }
     }
 
-    /// Симметрия: `u^T (K w) = w^T (K u)`.
-    ///
-    /// Это ключевое свойство матрицы жёсткости изотропной пластины.
-    /// Тест ловит ошибки в сборке, в материальной матрице `Q`
-    /// и в порядке базисных функций.
     #[test]
-    fn bending_operator_is_symmetric() {
-        let data = Data::stage_one().expect("данные первого опыта");
-        let grid = data.grid();
-        let n = grid.n_dofs();
-
-        // Детерминированные нетривиальные векторы.
-        let u: Vec<f64> = (0..n).map(|i| ((i as f64) * 0.37).sin()).collect();
-        let w: Vec<f64> = (0..n).map(|i| ((i as f64) * 0.11).cos()).collect();
-
-        let mut ku = vec![0.0_f64; n];
-        let mut kw = vec![0.0_f64; n];
-        bending_action(grid, data.flexural(), data.nu(), &u, &mut ku)
-            .expect("K · u");
-        bending_action(grid, data.flexural(), data.nu(), &w, &mut kw)
-            .expect("K · w");
-
-        let lhs: f64 = u.iter().zip(kw.iter()).map(|(a, b)| a * b).sum();
-        let rhs: f64 = w.iter().zip(ku.iter()).map(|(a, b)| a * b).sum();
-        let norm = lhs.abs().max(rhs.abs()).max(1.0);
-        assert!(
-            (lhs - rhs).abs() / norm < 1e-10,
-            "нарушена симметрия: u·(K w) = {lhs}, w·(K u) = {rhs}"
-        );
+    fn rigid_motions_do_not_bend_the_plate() {
+        let (k, _) = bending_matrix(1.0, 1.0, 1.0, 0.3).unwrap();
+        let fields: [fn(f64, f64) -> [f64; 4]; 3] = [
+            |_, _| [1.0, 0.0, 0.0, 0.0],
+            |x, _| [x, 1.0, 0.0, 0.0],
+            |_, y| [y, 0.0, 1.0, 0.0],
+        ];
+        for f in fields {
+            let mut u = [0.0; 16];
+            for (c, (a, b)) in crate::bfs::CORNERS.into_iter().enumerate() {
+                u[4 * c..4 * c + 4].copy_from_slice(&f(a as f64, b as f64));
+            }
+            assert!(mat_vec(&k, &u).iter().all(|v| v.abs() <= 1e-12));
+        }
+        let mut twist = [0.0; 16];
+        for (c, (a, b)) in crate::bfs::CORNERS.into_iter().enumerate() {
+            let (x, y) = (a as f64, b as f64);
+            twist[4 * c..4 * c + 4].copy_from_slice(&[x * y, y, x, 1.0]);
+        }
+        assert!(mat_vec(&k, &twist).iter().any(|v| v.abs() > 1e-3));
     }
 
-    /// Линейность: `K · (α u + β w) = α K u + β K w`.
     #[test]
-    fn bending_operator_is_linear() {
-        let data = Data::stage_one().expect("данные первого опыта");
-        let grid = data.grid();
-        let n = grid.n_dofs();
-
-        let u: Vec<f64> = (0..n).map(|i| ((i as f64) * 0.23).sin()).collect();
-        let w: Vec<f64> = (0..n).map(|i| ((i as f64) * 0.19).cos()).collect();
-        let alpha = 0.7_f64;
-        let beta = -1.3_f64;
-
-        let mut ku = vec![0.0_f64; n];
-        let mut kw = vec![0.0_f64; n];
-        bending_action(grid, data.flexural(), data.nu(), &u, &mut ku).unwrap();
-        bending_action(grid, data.flexural(), data.nu(), &w, &mut kw).unwrap();
-
-        let combo: Vec<f64> = (0..n).map(|i| alpha * u[i] + beta * w[i]).collect();
-        let mut kc = vec![0.0_f64; n];
-        bending_action(grid, data.flexural(), data.nu(), &combo, &mut kc).unwrap();
-
-        for idx in 0..n {
-            let expected = alpha * ku[idx] + beta * kw[idx];
-            let diff = (kc[idx] - expected).abs();
-            let norm = expected.abs().max(1.0);
-            assert!(
-                diff / norm < 1e-12,
-                "{idx}: K(αu+βw) = {}, αKu+βKw = {expected}",
-                kc[idx]
-            );
+    fn stored_matrix_and_gauss_action_agree() {
+        let (hx, hy) = (0.3, 0.25);
+        let (k, _) = bending_matrix(hx, hy, 1.0, 0.3).unwrap();
+        let u: [f64; 16] = std::array::from_fn(|r| ((r * 7 + 3) % 11) as f64 - 5.0);
+        let stored = mat_vec(&k, &u);
+        let on_the_fly = element_bending_action(hx, hy, 1.0, 0.3, &u).unwrap();
+        for (a, b) in stored.iter().zip(on_the_fly) {
+            assert!(close(*a, b, 1e-12));
         }
     }
 
-    /// Неверные длины отвергаются.
-    #[test]
-    fn wrong_vector_lengths_are_rejected() {
-        let data = Data::stage_one().expect("данные первого опыта");
-        let grid = data.grid();
-        let u_ok = vec![0.0_f64; grid.n_dofs()];
-        let u_short = vec![0.0_f64; 10];
-        let mut v_ok = vec![0.0_f64; grid.n_dofs()];
-        let mut v_short = vec![0.0_f64; 10];
-        let mut diag_short = vec![0.0_f64; 10];
+    fn test_vector(n: usize) -> Vec<f64> {
+        (0..n)
+            .map(|k| ((k * 37 + 11) % 23) as f64 / 7.0 - 1.5)
+            .collect()
+    }
 
-        assert!(bending_action(grid, 1.0, 0.3, &u_short, &mut v_ok).is_err());
-        assert!(bending_action(grid, 1.0, 0.3, &u_ok, &mut v_short).is_err());
-        assert!(bending_diagonal(grid, 1.0, 0.3, &mut diag_short).is_err());
+    #[test]
+    fn global_action_equals_assembled_local_matrices() {
+        let grid = stage_one();
+        let u = test_vector(grid.n_dofs());
+        let mut v = vec![0.0; grid.n_dofs()];
+        bending_action(&grid, 1.0, 0.3, &u, &mut v, 3).unwrap();
+        let mut expected = vec![0.0; grid.n_dofs()];
+        for j in 0..grid.n_y() {
+            for i in 0..grid.n_x() {
+                let dofs = grid.element_dofs(i, j).unwrap();
+                let (k, _) =
+                    bending_matrix(grid.h_xi(i).unwrap(), grid.h_yi(j).unwrap(), 1.0, 0.3).unwrap();
+                let local = mat_vec(&k, &std::array::from_fn(|r| u[dofs[r]]));
+                for (&g, val) in dofs.iter().zip(local) {
+                    expected[g] += val;
+                }
+            }
+        }
+        for (a, b) in v.iter().zip(&expected) {
+            assert!(close(*a, *b, 1e-12));
+        }
+    }
+
+    #[test]
+    fn global_plane_field_gives_zero() {
+        let grid = stage_one();
+        let mut u = vec![0.0; grid.n_dofs()];
+        for (j, &y) in grid.y_lines().iter().enumerate() {
+            for (i, &x) in grid.x_lines().iter().enumerate() {
+                let dofs = grid.node_dofs(i, j).unwrap();
+                u[dofs[0]] = 1.0 + 2.0 * x - 3.0 * y;
+                u[dofs[1]] = 2.0;
+                u[dofs[2]] = -3.0;
+            }
+        }
+        let mut v = vec![0.0; grid.n_dofs()];
+        bending_action(&grid, 1.0, 0.3, &u, &mut v, 4).unwrap();
+        assert!(v.iter().all(|value| value.abs() <= 1e-10));
+    }
+
+    #[test]
+    fn one_and_many_threads_agree() {
+        let grid = stage_one();
+        let u = test_vector(grid.n_dofs());
+        let run = |nthreads: usize| {
+            let mut v = vec![0.0; grid.n_dofs()];
+            let mut d = vec![0.0; grid.n_dofs()];
+            bending_action(&grid, 1.0, 0.3, &u, &mut v, nthreads).unwrap();
+            bending_diagonal(&grid, 1.0, 0.3, &mut d, nthreads).unwrap();
+            (v, d)
+        };
+        let (v1, d1) = run(1);
+        let norm = |x: &[f64]| x.iter().map(|a| a * a).sum::<f64>().sqrt();
+        for nthreads in [2, 3, 4, 8, 64] {
+            let (vn, dn) = run(nthreads);
+            let dv: Vec<f64> = v1.iter().zip(&vn).map(|(a, b)| a - b).collect();
+            let dd: Vec<f64> = d1.iter().zip(&dn).map(|(a, b)| a - b).collect();
+            assert!(norm(&dv) <= 1e-7 * norm(&v1).max(1.0));
+            assert!(norm(&dd) <= 1e-7 * norm(&d1).max(1.0));
+        }
+        assert!(d1.iter().all(|value| *value > 0.0));
+    }
+    #[test]
+    fn action_adds_to_v_and_checks_lengths() {
+        let grid = stage_one();
+        let u = vec![0.0; grid.n_dofs()];
+        let mut v = vec![1.0; grid.n_dofs()];
+        bending_action(&grid, 1.0, 0.3, &u, &mut v, 2).unwrap();
+        assert!(v.iter().all(|value| *value == 1.0));
+        assert!(bending_action(&grid, 1.0, 0.3, &u[1..], &mut v, 2).is_err());
+        assert!(bending_action(&grid, 1.0, 0.3, &u, &mut v[1..], 2).is_err());
+        assert!(bending_action(&grid, -1.0, 0.3, &u, &mut v, 2).is_err());
+        assert!(bending_action(&grid, 1.0, 0.3, &u, &mut v, 0).is_err());
     }
 }
