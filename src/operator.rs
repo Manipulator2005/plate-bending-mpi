@@ -34,6 +34,7 @@ pub fn apply_k(
     pillow: Patch,
     u: &[f64],
     v: &mut [f64],
+    nthreads: usize,
 ) -> ProjectResult<()> {
     let expected = grid.n_dofs();
     if u.len() != expected {
@@ -47,7 +48,7 @@ pub fn apply_k(
         )));
     }
     v.fill(0.0);
-    bending_action(grid, d, nu, u, v)?;
+    bending_action(grid, d, nu, u, v, nthreads)?;
     support_action(grid, pillow, ks, u, v)?;
     Ok(())
 }
@@ -63,15 +64,17 @@ pub fn apply_k_diagonal(
     ks: f64,
     pillow: Patch,
     diag: &mut [f64],
+    nthreads: usize,
 ) -> ProjectResult<()> {
     let expected = grid.n_dofs();
     if diag.len() != expected {
         return Err(ProjectError::InvalidArgs(format!(
-            "вектор diag имеет длину {}, ожидалось {expected} (n_dofs)", diag.len()
+            "вектор diag имеет длину {}, ожидалось {expected} (n_dofs)", 
+            diag.len()
         )));
     }
     diag.fill(0.0);
-    bending_diagonal(grid, d, nu, diag)?;
+    bending_diagonal(grid, d, nu, diag, nthreads)?;
     support_diagonal(grid, pillow, ks, diag)?;
     Ok(())
 }
@@ -82,10 +85,6 @@ mod tests {
     use crate::data::Data;
     use crate::load::assemble_load;
 
-    /// Плоский подъём: `apply_k` = только вклад подушки.
-    ///
-    /// Изгиб плоского поля равен нулю, а подушка на `w = 1` даёт `ks`, 
-    /// умноженное на вектор силы от `q = 1` на той же площадке.
     #[test]
     fn apply_k_of_flat_lift_equals_pillow_contribution() {
         let data = Data::stage_one().expect("данные первого опыта");
@@ -99,17 +98,11 @@ mod tests {
 
         let mut v = vec![0.0_f64; n];
         apply_k(
-            grid,
-            data.flexural(),
-            data.nu(),
-            data.ks(),
-            data.pillow(),
-            &u,
-            &mut v,
+            grid, data.flexural(), data.nu(), data.ks(), data.pillow(),
+            &u, &mut v, 1,
         )
         .expect("apply_k на плоском поле");
 
-        // Вектор силы от q = 1 на площадке подушки.
         let mut f = vec![0.0_f64; n];
         assemble_load(grid, data.pillow(), |_, _| 1.0, &mut f)
             .expect("сборка силы на подушке");
@@ -125,63 +118,33 @@ mod tests {
                 max_v = v[idx].abs();
             }
         }
-        assert!(max_v > 1e-3, "v получилось слишком маленьким: {max_v}");
-        assert!(
-            max_diff < 1e-12,
-            "макс. отклонение от ks · f = {max_diff}"
-        );
+        assert!(max_v > 1e-3);
+        assert!(max_diff < 1e-12, "макс. отклонение от ks·f = {max_diff}");
     }
 
-    /// `apply_k` перезаписывает `v`, а не прибавляет к нему.
-    /// Проверяем: мусор в `v` до вызова не влияет на результат.
     #[test]
     fn apply_k_overwrites_output_vector() {
-        let data = Data::stage_one().expect("данные первого опыта");
+        let data = Data::stage_one().unwrap();
         let grid = data.grid();
         let n = grid.n_dofs();
-
         let u: Vec<f64> = (0..n).map(|i| ((i as f64) * 0.13).sin()).collect();
 
         let mut clean = vec![0.0_f64; n];
-        apply_k(
-            grid,
-            data.flexural(),
-            data.nu(),
-            data.ks(),
-            data.pillow(),
-            &u,
-            &mut clean,
-        )
-        .unwrap();
+        apply_k(grid, data.flexural(), data.nu(), data.ks(), data.pillow(),
+                &u, &mut clean, 1).unwrap();
 
-        // Заполняем v мусором — результат должен совпасть с clean.
         let mut dirty = vec![42.0_f64; n];
-        apply_k(
-            grid,
-            data.flexural(),
-            data.nu(),
-            data.ks(),
-            data.pillow(),
-            &u,
-            &mut dirty,
-        )
-        .unwrap();
+        apply_k(grid, data.flexural(), data.nu(), data.ks(), data.pillow(),
+                &u, &mut dirty, 1).unwrap();
 
         for idx in 0..n {
-            assert!(
-                (clean[idx] - dirty[idx]).abs() < 1e-14,
-                "{idx}: чистый {x}, грязный {y}",
-                x = clean[idx],
-                y = dirty[idx]
-            );
+            assert!((clean[idx] - dirty[idx]).abs() < 1e-14);
         }
     }
 
-    /// Полный оператор симметричен: `u^T K w = w^T K u`.
-    /// Симметрия изгиба и подушки сохраняется при сложении.
     #[test]
     fn apply_k_is_symmetric() {
-        let data = Data::stage_one().expect("данные первого опыта");
+        let data = Data::stage_one().unwrap();
         let grid = data.grid();
         let n = grid.n_dofs();
 
@@ -190,144 +153,82 @@ mod tests {
 
         let mut ku = vec![0.0_f64; n];
         let mut kw = vec![0.0_f64; n];
-        apply_k(
-            grid,
-            data.flexural(),
-            data.nu(),
-            data.ks(),
-            data.pillow(),
-            &u,
-            &mut ku,
-        )
-        .unwrap();
-        apply_k(
-            grid,
-            data.flexural(),
-            data.nu(),
-            data.ks(),
-            data.pillow(),
-            &w,
-            &mut kw,
-        )
-        .unwrap();
+        apply_k(grid, data.flexural(), data.nu(), data.ks(), data.pillow(),
+                &u, &mut ku, 1).unwrap();
+        apply_k(grid, data.flexural(), data.nu(), data.ks(), data.pillow(),
+                &w, &mut kw, 1).unwrap();
 
         let lhs: f64 = u.iter().zip(kw.iter()).map(|(a, b)| a * b).sum();
         let rhs: f64 = w.iter().zip(ku.iter()).map(|(a, b)| a * b).sum();
         let norm = lhs.abs().max(rhs.abs()).max(1.0);
-        assert!(
-            (lhs - rhs).abs() / norm < 1e-10,
-            "симметрия нарушена: {lhs} vs {rhs}"
-        );
+        assert!((lhs - rhs).abs() / norm < 1e-10);
     }
 
-    /// Диагональ `apply_k_diagonal` строго положительна во всех DOF:
-    /// и изгиб, и подушка вносят положительный вклад.
     #[test]
     fn apply_k_diagonal_is_positive() {
-        let data = Data::stage_one().expect("данные первого опыта");
+        let data = Data::stage_one().unwrap();
         let grid = data.grid();
-
         let mut diag = vec![0.0_f64; grid.n_dofs()];
-        apply_k_diagonal(
-            grid,
-            data.flexural(),
-            data.nu(),
-            data.ks(),
-            data.pillow(),
-            &mut diag,
-        )
-        .unwrap();
-
+        apply_k_diagonal(grid, data.flexural(), data.nu(), data.ks(),
+                         data.pillow(), &mut diag, 1).unwrap();
         for (idx, value) in diag.iter().enumerate() {
-            assert!(
-                *value > 0.0,
-                "диагональ в {idx} не положительна: {value}"
-            );
+            assert!(*value > 0.0, "диагональ в {idx} = {value}");
         }
     }
 
-    /// Диагональ `apply_k_diagonal` перезаписывает вектор, а не прибавляет.
     #[test]
     fn apply_k_diagonal_overwrites_output_vector() {
-        let data = Data::stage_one().expect("данные первого опыта");
+        let data = Data::stage_one().unwrap();
         let grid = data.grid();
         let n = grid.n_dofs();
 
         let mut clean = vec![0.0_f64; n];
-        apply_k_diagonal(
-            grid,
-            data.flexural(),
-            data.nu(),
-            data.ks(),
-            data.pillow(),
-            &mut clean,
-        )
-        .unwrap();
+        apply_k_diagonal(grid, data.flexural(), data.nu(), data.ks(),
+                         data.pillow(), &mut clean, 1).unwrap();
 
         let mut dirty = vec![42.0_f64; n];
-        apply_k_diagonal(
-            grid,
-            data.flexural(),
-            data.nu(),
-            data.ks(),
-            data.pillow(),
-            &mut dirty,
-        )
-        .unwrap();
-
+        apply_k_diagonal(grid, data.flexural(), data.nu(), data.ks(),
+                         data.pillow(), &mut dirty, 1).unwrap();
         for idx in 0..n {
             assert!((clean[idx] - dirty[idx]).abs() < 1e-14);
         }
     }
 
-    /// `ks = 0` — подушка не влияет, `apply_k` совпадает с чистым изгибом.
     #[test]
     fn zero_ks_equals_bare_bending() {
-        let data = Data::stage_one().expect("данные первого опыта");
+        let data = Data::stage_one().unwrap();
         let grid = data.grid();
         let n = grid.n_dofs();
-
         let u: Vec<f64> = (0..n).map(|i| ((i as f64) * 0.29).sin()).collect();
 
         let mut full = vec![0.0_f64; n];
-        apply_k(grid, data.flexural(), data.nu(), 0.0, data.pillow(), &u, &mut full)
-            .unwrap();
+        apply_k(grid, data.flexural(), data.nu(), 0.0, data.pillow(),
+                &u, &mut full, 1).unwrap();
 
         let mut pure = vec![0.0_f64; n];
-        crate::bending::bending_action(grid, data.flexural(), data.nu(), &u, &mut pure)
-            .unwrap();
+        crate::bending::bending_action(grid, data.flexural(), data.nu(),
+                                       &u, &mut pure, 1).unwrap();
 
         for idx in 0..n {
-            assert!(
-                (full[idx] - pure[idx]).abs() < 1e-14,
-                "{idx}: apply_k с ks=0 = {}, чистый изгиб = {}",
-                full[idx],
-                pure[idx]
-            );
+            assert!((full[idx] - pure[idx]).abs() < 1e-14);
         }
     }
 
-    /// Неверные длины отвергаются.
     #[test]
     fn wrong_vector_lengths_are_rejected() {
-        let data = Data::stage_one().expect("данные первого опыта");
+        let data = Data::stage_one().unwrap();
         let grid = data.grid();
-
         let u_short = vec![0.0_f64; 10];
         let u_ok = vec![0.0_f64; grid.n_dofs()];
         let mut v_ok = vec![0.0_f64; grid.n_dofs()];
         let mut v_short = vec![0.0_f64; 10];
         let mut diag_short = vec![0.0_f64; 10];
 
-        assert!(
-            apply_k(grid, 1.0, 0.3, 0.0, data.pillow(), &u_short, &mut v_ok).is_err()
-        );
-        assert!(
-            apply_k(grid, 1.0, 0.3, 0.0, data.pillow(), &u_ok, &mut v_short).is_err()
-        );
-        assert!(
-            apply_k_diagonal(grid, 1.0, 0.3, 0.0, data.pillow(), &mut diag_short)
-                .is_err()
-        );
+        assert!(apply_k(grid, 1.0, 0.3, 0.0, data.pillow(),
+                        &u_short, &mut v_ok, 1).is_err());
+        assert!(apply_k(grid, 1.0, 0.3, 0.0, data.pillow(),
+                        &u_ok, &mut v_short, 1).is_err());
+        assert!(apply_k_diagonal(grid, 1.0, 0.3, 0.0, data.pillow(),
+                                 &mut diag_short, 1).is_err());
     }
 }

@@ -7,7 +7,7 @@
 //! Функция прибавляет к вектору `f`. Перед первым вызовом `f` должен
 //! быть обнулён вызывающим. Это нужно, чтобы несколько площадок (или
 //! несколько источников вкладов вообще) можно было сложить в один вектор.
-use crate::basis::basis_at;
+use crate::bfs::basis_at;
 use crate::data::{element_inside, Patch};
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
@@ -25,7 +25,7 @@ fn accumulate_element_load<F: Fn(f64, f64) -> f64>(
     i: usize,
     j: usize,
     target: &mut [f64],
-) {
+) -> ProjectResult<()> {
     let x_lines = grid.x_lines();
     let y_lines = grid.y_lines();
     let x0 = x_lines[i];
@@ -33,7 +33,7 @@ fn accumulate_element_load<F: Fn(f64, f64) -> f64>(
     let hx = x_lines[i + 1] - x0;
     let hy = y_lines[j + 1] - y0;
     let area = hx * hy;
-    let dofs = grid.element_dofs(i, j).expect("валидные индексы элемента");
+    let dofs = grid.element_dofs(i, j)?;
     
     for a in 0..N_GAUSS {
         let xi = XI[a];
@@ -46,12 +46,13 @@ fn accumulate_element_load<F: Fn(f64, f64) -> f64>(
                 continue;
             }
             let scale = W[a] * W[b] * area * q_value;
-            let basis = basis_at(xi, eta, hx, hy);
+            let basis = basis_at(xi, eta, hx, hy)?;
             for r in 0..16 {
                 target[dofs[r]] += scale * basis.n[r];
             }
         }
     }
+    Ok(())
 }
 
 /// Прибавить к `f` вклад распределённой нагрузки `q(x, y)` на площадке.
@@ -98,8 +99,8 @@ pub fn assemble_load<F: Fn(f64, f64) -> f64 + Sync>(
     // Параллельно накапливаем вклады в локальные буферы,
     // затем складываем их с содержимым `f`.
     let partial = parallel_accumulate(&elements, grid.n_dofs(), |i, j, acc| {
-        accumulate_element_load(grid, &q, i, j, acc);
-    });
+        accumulate_element_load(grid, &q, i, j, acc)
+    })?;
     
     for (x, y) in f.iter_mut().zip(partial.iter()) {
         *x += y;

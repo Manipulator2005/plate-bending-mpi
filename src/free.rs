@@ -42,6 +42,7 @@ pub fn apply_free(
     pillow: Patch,
     mask: &BoundaryMask,
     x_short: &[f64],
+    nthreads: usize,
 ) -> ProjectResult<Vec<f64>> {
     if x_short.len() != mask.free.len() {
         return Err(ProjectError::InvalidArgs(format!(
@@ -53,7 +54,7 @@ pub fn apply_free(
     
     let mut u_full = mask.expand(x_short);
     let mut y_full = vec![0.0f64; grid.n_dofs()];
-    apply_k(grid, d, nu, ks, pillow, &u_full, &mut y_full)?;
+    apply_k(grid, d, nu, ks, pillow, &u_full, &mut y_full, nthreads)?;
     u_full.clear();
     Ok(mask.restrict(&y_full))
 }
@@ -81,6 +82,7 @@ pub fn reduced_rhs(
     pillow: Patch,
     mask: &BoundaryMask,
     f_full: &[f64],
+    nthreads: usize,
 ) -> ProjectResult<Vec<f64>> {
     if f_full.len() != grid.n_dofs() {
         return Err(ProjectError::InvalidArgs(format!(
@@ -94,7 +96,7 @@ pub fn reduced_rhs(
     let u_full = mask.expand(&vec![0.0_f64; mask.free.len()]);
     
     let mut k_dc = vec![0.0_f64; grid.n_dofs()];
-    apply_k(grid, d, nu, ks, pillow, &u_full, &mut k_dc)?;
+    apply_k(grid, d, nu, ks, pillow, &u_full, &mut k_dc, nthreads)?;
     
     // b_full = f_full − K_fc · dc
     let mut b_full = vec![0.0_f64; grid.n_dofs()];
@@ -118,9 +120,10 @@ pub fn free_diagonal(
     ks: f64,
     pillow: Patch,
     mask: &BoundaryMask,
+    nthreads: usize
 ) -> ProjectResult<Vec<f64>> {
     let mut diag_full = vec![0.0_f64; grid.n_dofs()];
-    apply_k_diagonal(grid, d, nu, ks, pillow, &mut diag_full)?;
+    apply_k_diagonal(grid, d, nu, ks, pillow, &mut diag_full, nthreads)?;
     Ok(mask.restrict(&diag_full))
 }
 
@@ -160,6 +163,7 @@ mod tests {
             data.pillow(),
             &mask,
             &u,
+            1,
         )
         .unwrap();
         let kv = apply_free(
@@ -170,6 +174,7 @@ mod tests {
             data.pillow(),
             &mask,
             &v,
+            1, 
         )
         .unwrap();
 
@@ -184,6 +189,7 @@ mod tests {
             data.pillow(),
             &mask,
             &combo,
+            1, 
         )
         .unwrap();
 
@@ -215,6 +221,7 @@ mod tests {
             data.pillow(),
             &mask,
             &u,
+            1, 
         )
         .unwrap();
         let kv = apply_free(
@@ -225,6 +232,7 @@ mod tests {
             data.pillow(),
             &mask,
             &v,
+            1, 
         )
         .unwrap();
 
@@ -254,6 +262,7 @@ mod tests {
             data.pillow(),
             &mask,
             &zero,
+            1, 
         )
         .unwrap();
         assert!(result.iter().all(|v| v.abs() < 1e-15));
@@ -278,6 +287,7 @@ mod tests {
             data.pillow(),
             &mask,
             &f,
+            1, 
         )
         .unwrap();
 
@@ -318,6 +328,7 @@ mod tests {
             data.pillow(),
             &mask,
             &f,
+            1,
         )
         .unwrap();
 
@@ -333,6 +344,7 @@ mod tests {
             data.pillow(),
             &u_full,
             &mut k_dc,
+            1,
         )
         .unwrap();
 
@@ -371,6 +383,7 @@ mod tests {
             data.ks(),
             data.pillow(),
             &mask,
+            1,
         )
         .unwrap();
 
@@ -398,6 +411,7 @@ mod tests {
             data.ks(),
             data.pillow(),
             &mut diag_full,
+            1,
         )
         .unwrap();
 
@@ -408,6 +422,7 @@ mod tests {
             data.ks(),
             data.pillow(),
             &mask,
+            1, 
         )
         .unwrap();
 
@@ -446,6 +461,7 @@ mod tests {
             data.pillow(),
             &mask,
             &f1,
+            1,
         )
         .unwrap();
         let b2 = reduced_rhs(
@@ -456,6 +472,7 @@ mod tests {
             data.pillow(),
             &mask,
             &f2,
+            1,
         )
         .unwrap();
 
@@ -475,6 +492,7 @@ mod tests {
             data.pillow(),
             &mask,
             &v1,
+            1,
         )
         .unwrap();
         let kv2 = apply_free(
@@ -485,6 +503,7 @@ mod tests {
             data.pillow(),
             &mask,
             &v2,
+            1,
         )
         .unwrap();
 
@@ -517,6 +536,7 @@ mod tests {
             data.pillow(),
             &mask,
             &short_wrong,
+            1,
         )
         .is_err());
 
@@ -529,6 +549,7 @@ mod tests {
             data.pillow(),
             &mask,
             &full_wrong,
+            1,
         )
         .is_err());
     }

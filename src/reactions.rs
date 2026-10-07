@@ -13,7 +13,7 @@
 //! - [`pillow_integral`] — численный интеграл `∫ k_s · w dΩ` по подушке;
 //! - [`load_integral`] — интеграл нагрузки `∫ q dΩ` по площадке;
 //! - [`balance_residual`] — разность левой и правой части баланса.
-use crate::basis::basis_at;
+use crate::bfs::basis_at;
 use crate::data::{element_inside, Patch};
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
@@ -38,6 +38,7 @@ pub fn reactions(
     pillow: Patch,
     d_full: &[f64],
     f_full: &[f64],
+    nthreads: usize,
 ) -> ProjectResult<Vec<f64>> {
     let expected = grid.n_dofs();
     if d_full.len() != expected {
@@ -55,7 +56,7 @@ pub fn reactions(
     }
     
     let mut kd = vec![0.0_f64; expected];
-    apply_k(grid, d, nu, ks, pillow, d_full, &mut kd)?;
+    apply_k(grid, d, nu, ks, pillow, d_full, &mut kd, nthreads)?;
     
     for i in 0..expected {
         kd[i] -= f_full[i];
@@ -121,7 +122,7 @@ pub fn pillow_integral(
                 let xi = XI[a];
                 for b in 0..N_GAUSS {
                     let eta = XI[b];
-                    let basis = basis_at(xi, eta, hx, hy);
+                    let basis = basis_at(xi, eta, hx, hy)?;
                     let mut w = 0.0_f64;
                     for s in 0..16 {
                         w += d_full[dofs[s]] * basis.n[s];
@@ -194,11 +195,12 @@ pub fn balance_residual<F> (
     q: F,
     d_full: &[f64],
     f_full: &[f64],
+    nthreads: usize,
 ) -> ProjectResult<f64>
 where
     F: Fn(f64, f64) -> f64,
 {
-    let r = reactions(grid, d, nu, ks, pillow, d_full, f_full)?;
+    let r = reactions(grid, d, nu, ks, pillow, d_full, f_full, nthreads)?;
     let lhs = total_lateral_force(&r);
     let right_pillow = pillow_integral(grid, pillow, ks, d_full)?;
     let right_load = load_integral(grid, load, q)?;
@@ -256,6 +258,7 @@ mod tests {
             data.pillow(),
             &d_zero,
             &f,
+            1,
         )
         .expect("реакции");
 
@@ -311,6 +314,7 @@ mod tests {
                 q_fn,
                 d,
                 &f,
+                1,
             )
             .expect("баланс");
             // Масштаб сравнения — модуль правой части или единица.
@@ -322,6 +326,7 @@ mod tests {
                 data.pillow(),
                 d,
                 &f,
+                1,
             )
             .unwrap();
             let lhs = total_lateral_force(&r);
@@ -356,6 +361,7 @@ mod tests {
             data.pillow(),
             &d_zero,
             &f,
+            1,
         )
         .unwrap();
         let lhs = total_lateral_force(&r);
@@ -390,6 +396,7 @@ mod tests {
             data.pillow(),
             &d_lift,
             &f,
+            1,
         )
         .unwrap();
         let lhs = total_lateral_force(&r);
@@ -463,6 +470,7 @@ mod tests {
             data.pillow(),
             &d_bad,
             &f_ok,
+            1,
         )
         .is_err());
 
@@ -474,6 +482,7 @@ mod tests {
             data.pillow(),
             &d_ok,
             &d_bad,
+            1,
         )
         .is_err());
     }

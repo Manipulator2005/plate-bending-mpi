@@ -7,7 +7,7 @@
 //!
 //! Обе функции этого модуля прибавляют к своим векторам, а обнуление 
 //! выполняет вызывающий.
-use crate::basis::basis_at;
+use crate::bfs::basis_at;
 use crate::data::{element_inside, Patch};
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
@@ -23,7 +23,7 @@ fn accumulate_element_support_action(
     i: usize,
     j: usize,
     target: &mut [f64],
-) {
+) -> ProjectResult<()> {
     let x_lines = grid.x_lines();
     let y_lines = grid.y_lines();
     let x0 = x_lines[i];
@@ -31,7 +31,7 @@ fn accumulate_element_support_action(
     let hx = x_lines[i + 1] - x0;
     let hy = y_lines[j + 1] - y0;
     let area = hx * hy;
-    let dofs = grid.element_dofs(i, j).expect("валидные индексы элемента");
+    let dofs = grid.element_dofs(i, j)?;
     
     let mut u_local = [0.0_f64; 16];
     for k in 0..16 {
@@ -43,7 +43,7 @@ fn accumulate_element_support_action(
         let xi = XI[a];
         for b in 0..N_GAUSS {
             let eta = XI[b];
-            let basis = basis_at(xi, eta, hx, hy);
+            let basis = basis_at(xi, eta, hx, hy)?;
             let mut w = 0.0_f64;
             for k in 0..16 {
                 w += u_local[k] * basis.n[k];
@@ -60,6 +60,7 @@ fn accumulate_element_support_action(
     for k in 0..16 {
         target[dofs[k]] += v_local[k];
     }
+    Ok(())
 }
 
 /// Прибавить вклад прямоугольника `(i, j)` в диагональ подушки
@@ -70,7 +71,7 @@ fn accumulate_element_support_diagonal(
     i: usize,
     j: usize,
     target: &mut [f64],
-) {
+) -> ProjectResult<()> {
     let x_lines = grid.x_lines();
     let y_lines = grid.y_lines();
     let x0 = x_lines[i];
@@ -78,14 +79,14 @@ fn accumulate_element_support_diagonal(
     let hx = x_lines[i + 1] - x0;
     let hy = y_lines[j + 1] - y0;
     let area = hx * hy;
-    let dofs = grid.element_dofs(i, j).expect("валидные индексы элемента");
+    let dofs = grid.element_dofs(i, j)?;
 
     let mut diag_local = [0.0_f64; 16];
     for a in 0..N_GAUSS {
         let xi = XI[a];
         for b in 0..N_GAUSS {
             let eta = XI[b];
-            let basis = basis_at(xi, eta, hx, hy);
+            let basis = basis_at(xi, eta, hx, hy)?;
             let scale = W[a] * W[b] * area * ks;
             for r in 0..16 {
                 diag_local[r] += scale * basis.n[r] * basis.n[r];
@@ -95,6 +96,7 @@ fn accumulate_element_support_diagonal(
     for r in 0..16 {
         target[dofs[r]] += diag_local[r];
     }
+    Ok(())
 }
 
 /// Прибавить к `v` вклад подушки в `K · u`.
@@ -143,8 +145,8 @@ pub fn support_action(
     }
 
     let partial = parallel_accumulate(&elements, grid.n_dofs(), |i, j, acc| {
-        accumulate_element_support_action(grid, u, ks, i, j, acc);
-    });
+        accumulate_element_support_action(grid, u, ks, i, j, acc)
+    })?;
     for (x, y) in v.iter_mut().zip(partial.iter()) {
         *x += y;
     }
@@ -184,8 +186,8 @@ pub fn support_diagonal(
     }
 
     let partial = parallel_accumulate(&elements, grid.n_dofs(), |i, j, acc| {
-        accumulate_element_support_diagonal(grid, ks, i, j, acc);
-    });
+        accumulate_element_support_diagonal(grid, ks, i, j, acc)
+    })?;
     for (x, y) in diag.iter_mut().zip(partial.iter()) {
         *x += y;
     }

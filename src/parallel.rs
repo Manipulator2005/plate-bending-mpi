@@ -8,6 +8,7 @@
 //! Это исключает гонку при записи в общий вектор и делает результат
 //! детерминированным с точностью до перестановки слагаемых внутри
 //! суммирования с плавающей запятой.
+use crate::errors::ProjectResult;
 use rayon::prelude::*;
 
 /// Параллельно накопить вклады элементов в вектор длины `n_dofs`.
@@ -26,29 +27,29 @@ pub fn parallel_accumulate<F>(
     elements: &[(usize, usize)],
     n_dofs: usize,
     accumulate: F,
-) -> Vec<f64>
+) -> ProjectResult<Vec<f64>>
 where
-    F: Fn(usize, usize, &mut [f64]) + Sync + Send,
+    F: Fn(usize, usize, &mut [f64]) -> ProjectResult<()> + Sync + Send,
 {
     if elements.is_empty() {
-        return vec![0.0_f64; n_dofs];
+        return Ok(vec![0.0_f64; n_dofs]);
     }
     elements
         .par_iter()
-        .fold(
+        .try_fold(
             || vec![0.0_f64; n_dofs],
-            |mut acc, &(i, j)| {
-                accumulate(i, j, &mut acc);
-                acc
+            |mut acc, &(i, j)| -> ProjectResult<Vec<f64>> {
+                accumulate(i, j, &mut acc)?;
+                Ok(acc)
             },
         )
-        .reduce(
+        .try_reduce(
             || vec![0.0_f64; n_dofs],
-            |mut a, b| {
+            |mut a, b| -> ProjectResult<Vec<f64>> {
                 for (x, y) in a.iter_mut().zip(b.iter()) {
                     *x += y;
                 }
-                a
+                Ok(a)
             },
         )
 }
@@ -175,12 +176,12 @@ mod tests {
 
         let v1 = in_pool(1, || {
             let mut v = vec![0.0_f64; n];
-            bending_action(grid, d, nu, &u, &mut v).unwrap();
+            bending_action(grid, d, nu, &u, &mut v, 1).unwrap();
             v
         });
         let v4 = in_pool(4, || {
             let mut v = vec![0.0_f64; n];
-            bending_action(grid, d, nu, &u, &mut v).unwrap();
+            bending_action(grid, d, nu, &u, &mut v, 4).unwrap();
             v
         });
 
@@ -199,12 +200,12 @@ mod tests {
 
         let diag1 = in_pool(1, || {
             let mut x = vec![0.0_f64; n];
-            bending_diagonal(grid, d, nu, &mut x).unwrap();
+            bending_diagonal(grid, d, nu, &mut x, 1).unwrap();
             x
         });
         let diag4 = in_pool(4, || {
             let mut x = vec![0.0_f64; n];
-            bending_diagonal(grid, d, nu, &mut x).unwrap();
+            bending_diagonal(grid, d, nu, &mut x, 4).unwrap();
             x
         });
 
@@ -216,7 +217,7 @@ mod tests {
     /// списка: возвращает нулевой вектор нужной длины.
     #[test]
     fn parallel_accumulate_handles_empty() {
-        let result = parallel_accumulate(&[], 5, |_, _, _| {});
+        let result = parallel_accumulate(&[], 5, |_, _, _| Ok(())).unwrap();
         assert_eq!(result.len(), 5);
         assert!(result.iter().all(|x| *x == 0.0));
     }
@@ -228,7 +229,8 @@ mod tests {
         let elements = vec![(0, 0), (1, 0), (2, 0), (3, 0)];
         let result = parallel_accumulate(&elements, 4, |i, _j, acc| {
             acc[i] += 1.0 + i as f64;
-        });
+            Ok(())
+        }).unwrap();
         let expected = vec![1.0, 2.0, 3.0, 4.0];
         for (a, b) in result.iter().zip(expected.iter()) {
             assert!((a - b).abs() < 1e-15);
