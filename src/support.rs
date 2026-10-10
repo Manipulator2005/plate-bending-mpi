@@ -23,12 +23,8 @@ fn accumulate_element_support_action(
     j: usize,
     target: &mut [f64],
 ) -> ProjectResult<()> {
-    let x_lines = grid.x_lines();
-    let y_lines = grid.y_lines();
-    let x0 = x_lines[i];
-    let y0 = y_lines[j];
-    let hx = x_lines[i + 1] - x0;
-    let hy = y_lines[j + 1] - y0;
+    let hx = grid.h_xi(i)?;
+    let hy = grid.h_yi(j)?;
     let area = hx * hy;
     let dofs = grid.element_dofs(i, j)?;
     
@@ -71,12 +67,8 @@ fn accumulate_element_support_diagonal(
     j: usize,
     target: &mut [f64],
 ) -> ProjectResult<()> {
-    let x_lines = grid.x_lines();
-    let y_lines = grid.y_lines();
-    let x0 = x_lines[i];
-    let y0 = y_lines[j];
-    let hx = x_lines[i + 1] - x0;
-    let hy = y_lines[j + 1] - y0;
+    let hx = grid.h_xi(i)?;
+    let hy = grid.h_yi(j)?;
     let area = hx * hy;
     let dofs = grid.element_dofs(i, j)?;
 
