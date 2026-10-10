@@ -127,42 +127,52 @@ impl Data {
         )
     }
 
+    /// Get grid from Data
     pub fn grid(&self) -> &Grid {
         &self.grid
     }
 
+    /// Get flexural from Data
     pub fn flexural(&self) -> f64 {
         self.flexural
     }
 
+    /// Get nu from Data
     pub fn nu(&self) -> f64 {
         self.nu
     }
 
+    /// Get density from Data
     pub fn density(&self) -> f64 {
         self.density
     }
 
+    /// Get pillow from Data
     pub fn pillow(&self) -> Patch {
         self.pillow
     }
 
+    /// Get ks from Data
     pub fn ks(&self) -> f64 {
         self.ks
     }
 
+    /// Get load from Data
     pub fn load(&self) -> Patch {
         self.load
     }
 
+    /// Get q from Data
     pub fn q(&self) -> f64 {
         self.q
     }
 
+    /// Check if the rectangle (i, j) is on the pillow patch.
     pub fn on_pillow(&self, i: usize, j: usize) -> ProjectResult<bool> {
         element_inside(&self.grid, self.pillow, i, j)
     }
 
+    /// Check if the rectangle (i, j) is on the load patch.
     pub fn on_load(&self, i: usize, j: usize) -> ProjectResult<bool> {
         element_inside(&self.grid, self.load, i, j)
     }
@@ -200,10 +210,12 @@ impl Data {
     }
 }
 
+/// Divide each value in `lines` by `scale`.
 fn divide_by(lines: &[f64], scale: f64) -> Vec<f64> {
     lines.iter().map(|value| value / scale).collect()
 }
 
+/// Divide the edges of a patch by `scale`.
 fn divide_patch(patch: Patch, scale: f64) -> [f64; 4] {
     [
         patch.x0 / scale,
@@ -213,10 +225,12 @@ fn divide_patch(patch: Patch, scale: f64) -> [f64; 4] {
     ]
 }
 
+/// Check if a value is on any of the lines.
 fn on_line(lines: &[f64], value: f64) -> bool {
     lines.iter().any(|line| *line == value)
 }
 
+/// Check if an element is inside a patch.
 fn element_inside(grid: &Grid, patch: Patch, i: usize, j: usize) -> ProjectResult<bool> {
     if i >= grid.n_x() || j >= grid.n_y() {
         return Err(ProjectError::OutOfBounds(format!(

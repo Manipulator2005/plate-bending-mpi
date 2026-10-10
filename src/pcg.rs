@@ -64,6 +64,16 @@ pub fn stop_check(
     Ok(StopStatus::Continue)
 }
 
+/// PCG method for solving linear systems.
+///
+/// Arguments:
+/// `prec` -- preconditioner,
+/// `operator` -- matvec operator
+/// `x` -- mutable reference to x (vector for answer)
+/// `b` -- right-hand side vector
+///  `nthreads` -- number of threads to use
+///
+/// Returns `PcgInfo` with number of iterations and final residual norm.
 pub fn pcg_solve(
     prec: &dyn Fn(&[f64], &mut [f64]) -> ProjectResult<()>,
     operator: &dyn Fn(&[f64], &mut [f64]) -> ProjectResult<()>,
