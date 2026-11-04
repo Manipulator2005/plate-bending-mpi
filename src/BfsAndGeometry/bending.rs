@@ -1,8 +1,8 @@
-use crate::bfs::{GAUSS_POINTS, GAUSS_WEIGHTS, basis_at};
+use crate::BfsAndGeometry::bfs::{GAUSS_POINTS, GAUSS_WEIGHTS, basis_at};
 use crate::errors::ProjectError;
 use crate::errors::ProjectResult;
 use crate::grid::Grid;
-use crate::reduction::chunk_idx;
+use crate::ReductionAndSolution::reduction::chunk_idx;
 use rayon::prelude::*;
 
 /// Локальная матрица 16×16 одного прямоугольника
@@ -225,13 +225,13 @@ mod tests {
         ];
         for f in fields {
             let mut u = [0.0; 16];
-            for (c, (a, b)) in crate::bfs::CORNERS.into_iter().enumerate() {
+            for (c, (a, b)) in crate::BfsAndGeometry::bfs::CORNERS.into_iter().enumerate() {
                 u[4 * c..4 * c + 4].copy_from_slice(&f(a as f64, b as f64));
             }
             assert!(mat_vec(&k, &u).iter().all(|v| v.abs() <= 1e-12));
         }
         let mut twist = [0.0; 16];
-        for (c, (a, b)) in crate::bfs::CORNERS.into_iter().enumerate() {
+        for (c, (a, b)) in crate::BfsAndGeometry::bfs::CORNERS.into_iter().enumerate() {
             let (x, y) = (a as f64, b as f64);
             twist[4 * c..4 * c + 4].copy_from_slice(&[x * y, y, x, 1.0]);
         }

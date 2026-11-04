@@ -57,11 +57,11 @@ where
 #[cfg(test)]
 mod tests {
     use super::parallel_accumulate;
-    use crate::bc::hinge_mask;
+    use crate::ElementalFormsOfLoadAndSupport::bc::hinge_mask;
     use crate::data::Data;
-    use crate::bending::{bending_action, bending_diagonal};
-    use crate::load::assemble_load;
-    use crate::support::{support_action, support_diagonal};
+    use crate::BfsAndGeometry::bending::{bending_action, bending_diagonal};
+    use crate::ElementalFormsOfLoadAndSupport::load::assemble_load;
+    use crate::ElementalFormsOfLoadAndSupport::support::{support_action, support_diagonal};
     use rayon::ThreadPoolBuilder;
 
     /// Максимальное поэлементное относительное отличие двух векторов.

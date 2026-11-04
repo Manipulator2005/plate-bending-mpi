@@ -1,18 +1,18 @@
 //! Полная жёсткость `K = K_bending + K_pillow`: действие и диагональ.
 //!
-//! Объединяет вклад изгиба (`crate::bending`) и подушки
-//! (`crate::support`) в одну операцию `apply_k`. Также собирает
+//! Объединяет вклад изгиба (`crate::BfsAndGeometry::bending`) и подушки
+//! (`crate::ElementalFormsOfLoadAndSupport::support`) в одну операцию `apply_k`. Также собирает
 //! полную диагональ для предобусловливателя.
 //!
 //! `bending_action` и `support_action` только прибавляют к своему 
 //! вектору; `apply_k` и `apply_k_diagonal` сами обнуляют выходной 
 //! вектор перед сборкой.
 
-use crate::bending::{bending_action, bending_diagonal};
+use crate::BfsAndGeometry::bending::{bending_action, bending_diagonal};
 use crate::data::Patch;
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
-use crate::support::{support_action, support_diagonal};
+use crate::ElementalFormsOfLoadAndSupport::support::{support_action, support_diagonal};
 
 /// Применить полную жёсткость `K = K_bending + K_pillow` к вектору `u`.
 ///
@@ -83,7 +83,7 @@ pub fn apply_k_diagonal(
 mod tests {
     use super::{apply_k, apply_k_diagonal};
     use crate::data::Data;
-    use crate::load::assemble_load;
+    use crate::ElementalFormsOfLoadAndSupport::load::assemble_load;
 
     #[test]
     fn apply_k_of_flat_lift_equals_pillow_contribution() {
@@ -206,7 +206,7 @@ mod tests {
                 &u, &mut full, 1).unwrap();
 
         let mut pure = vec![0.0_f64; n];
-        crate::bending::bending_action(grid, data.flexural(), data.nu(),
+        crate::BfsAndGeometry::bending::bending_action(grid, data.flexural(), data.nu(),
                                        &u, &mut pure, 1).unwrap();
 
         for idx in 0..n {

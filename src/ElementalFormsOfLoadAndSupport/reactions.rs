@@ -13,11 +13,11 @@
 //! - [`pillow_integral`] — численный интеграл `∫ k_s · w dΩ` по подушке;
 //! - [`load_integral`] — интеграл нагрузки `∫ q dΩ` по площадке;
 //! - [`balance_residual`] — разность левой и правой части баланса.
-use crate::bfs::{N_GAUSS, GAUSS_POINTS, GAUSS_WEIGHTS, basis_at};
+use crate::BfsAndGeometry::bfs::{N_GAUSS, GAUSS_POINTS, GAUSS_WEIGHTS, basis_at};
 use crate::data::{element_inside, Patch};
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
-use crate::operator::apply_k;
+use crate::ElementalFormsOfLoadAndSupport::operator::apply_k;
 
 /// Посчитать полный вектор реакции `r = K · d − f`.
 ///
@@ -212,9 +212,9 @@ mod tests {
         balance_residual, load_integral, pillow_integral, reactions,
         total_lateral_force,
     };
-    use crate::bc::hinge_mask;
+    use crate::ElementalFormsOfLoadAndSupport::bc::hinge_mask;
     use crate::data::Data;
-    use crate::load::assemble_load;
+    use crate::ElementalFormsOfLoadAndSupport::load::assemble_load;
 
     /// Вспомогательное: полный вектор правой части для первого опыта.
     fn stage_one_load(data: &Data) -> Vec<f64> {

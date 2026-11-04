@@ -7,11 +7,11 @@
 //!
 //! Обе функции этого модуля прибавляют к своим векторам, а обнуление 
 //! выполняет вызывающий.
-use crate::bfs::{N_GAUSS, GAUSS_POINTS, GAUSS_WEIGHTS, basis_at};
+use crate::BfsAndGeometry::bfs::{N_GAUSS, GAUSS_POINTS, GAUSS_WEIGHTS, basis_at};
 use crate::data::{element_inside, Patch};
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
-use crate::parallel::parallel_accumulate;
+use crate::ElementalFormsOfLoadAndSupport::parallel::parallel_accumulate;
 
 /// Прибавить вклад прямоугольника `(i, j)` в `K_podushka · u`
 /// к локальному буферу `target`.
@@ -187,7 +187,7 @@ pub fn support_diagonal(
 
 #[cfg(test)]
 mod tests {
-    use crate::load::assemble_load;
+    use crate::ElementalFormsOfLoadAndSupport::load::assemble_load;
     use super::{support_action, support_diagonal};
     use crate::data::Data;
 

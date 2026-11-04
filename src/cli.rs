@@ -67,7 +67,7 @@ impl Config {
 
 /// The `clap` description of the command line.
 fn command() -> Command {
-    Command::new("plate")
+    Command::new("plate-bending")
         .about("Static plate bending (stage one)")
         .version(env!("CARGO_PKG_VERSION"))
         .arg(
@@ -122,7 +122,7 @@ mod tests {
     #[test]
     fn reads_both_paths_and_threads() {
         let config = parse(&[
-            "plate",
+            "plate-bending",
             "--input",
             "in.txt",
             "--output",
@@ -138,21 +138,21 @@ mod tests {
 
     #[test]
     fn output_defaults_to_standard_output() {
-        let config = parse(&["plate", "--input", "in.txt"]).unwrap();
+        let config = parse(&["plate-bending", "--input", "in.txt"]).unwrap();
         assert_eq!(config.input_path, PathBuf::from("in.txt"));
         assert_eq!(config.output_path, None);
     }
 
     #[test]
     fn threads_default_to_the_available_cores() {
-        let config = parse(&["plate", "--input", "in.txt", "--output", "out.txt"]).unwrap();
+        let config = parse(&["plate-bending", "--input", "in.txt", "--output", "out.txt"]).unwrap();
         assert!(config.threads >= 1);
     }
 
     #[test]
     fn paths_with_spaces_stay_whole() {
         let config = parse(&[
-            "plate",
+            "plate-bending",
             "--input",
             "my dir/in.txt",
             "--output",
@@ -166,11 +166,11 @@ mod tests {
     #[test]
     fn input_path_is_required() {
         assert!(matches!(
-            parse(&["plate", "--output", "out.txt"]),
+            parse(&["plate-bending", "--output", "out.txt"]),
             Err(ProjectError::InvalidArgs(_))
         ));
         assert!(matches!(
-            parse(&["plate"]),
+            parse(&["plate-bending"]),
             Err(ProjectError::InvalidArgs(_))
         ));
     }
@@ -178,7 +178,15 @@ mod tests {
     #[test]
     fn rejects_zero_and_non_numeric_threads() {
         for bad in ["0", "-1", "two", "1.5"] {
-            let result = parse(&["plate", "--input", "a", "--output", "b", "--threads", bad]);
+            let result = parse(&[
+                "plate-bending",
+                "--input",
+                "a",
+                "--output",
+                "b",
+                "--threads",
+                bad,
+            ]);
             assert!(
                 matches!(result, Err(ProjectError::InvalidArgs(_))),
                 "threads {bad}"
@@ -189,11 +197,26 @@ mod tests {
     #[test]
     fn rejects_unknown_and_repeated_options() {
         assert!(matches!(
-            parse(&["plate", "--input", "a", "--output", "b", "--verbose"]),
+            parse(&[
+                "plate-bending",
+                "--input",
+                "a",
+                "--output",
+                "b",
+                "--verbose"
+            ]),
             Err(ProjectError::InvalidArgs(_))
         ));
         assert!(matches!(
-            parse(&["plate", "--input", "a", "--input", "c", "--output", "b"]),
+            parse(&[
+                "plate-bending",
+                "--input",
+                "a",
+                "--input",
+                "c",
+                "--output",
+                "b"
+            ]),
             Err(ProjectError::InvalidArgs(_))
         ));
     }

@@ -10,11 +10,11 @@
 //! из `dc`), к полному применяется [`apply_k`], а затем из результата
 //! берутся только свободные компоненты через
 //! [`BoundaryMask::restrict`].
-use crate::bc::BoundaryMask;
+use crate::ElementalFormsOfLoadAndSupport::bc::BoundaryMask;
 use crate::data::Patch;
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
-use crate::operator::{apply_k, apply_k_diagonal};
+use crate::ElementalFormsOfLoadAndSupport::operator::{apply_k, apply_k_diagonal};
 
 /// Применить `K_ff` к короткому вектору свободных неизвестных.
 ///
@@ -138,9 +138,9 @@ pub fn free_diagonal(
 #[cfg(test)]
 mod tests {
     use super::{apply_free, free_diagonal, reduced_rhs};
-    use crate::bc::{hinge_mask, BoundaryMask};
+    use crate::ElementalFormsOfLoadAndSupport::bc::{hinge_mask, BoundaryMask};
     use crate::data::Data;
-    use crate::load::assemble_load;
+    use crate::ElementalFormsOfLoadAndSupport::load::assemble_load;
     
     fn op(data: &Data, mask: &BoundaryMask, x: &[f64]) -> Vec<f64> {
         let mut out = vec![0.0; mask.free.len()];
@@ -261,8 +261,8 @@ mod tests {
     /// через `apply_k` на полном векторе с `dc`.
     #[test]
     fn reduced_rhs_with_nonzero_dc_subtracts_kfc_dc() {
-        use crate::bc::hinge_mask_with_trace;
-        use crate::operator::apply_k;
+        use crate::ElementalFormsOfLoadAndSupport::bc::hinge_mask_with_trace;
+        use crate::ElementalFormsOfLoadAndSupport::operator::apply_k;
 
         let data = Data::stage_one().unwrap();
         let grid = data.grid();
@@ -352,7 +352,7 @@ mod tests {
     /// по тем же индексам.
     #[test]
     fn free_diagonal_matches_full_diagonal_on_free() {
-        use crate::operator::apply_k_diagonal;
+        use crate::ElementalFormsOfLoadAndSupport::operator::apply_k_diagonal;
 
         let data = Data::stage_one().unwrap();
         let grid = data.grid();

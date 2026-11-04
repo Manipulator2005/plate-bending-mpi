@@ -1,6 +1,6 @@
 use crate::errors::ProjectError;
 use crate::errors::ProjectResult;
-use crate::reduction::{axpy, dot, norm};
+use crate::ReductionAndSolution::reduction::{axpy, dot, norm};
 use rayon::prelude::*;
 
 /// Absolute part of the stopping test for dimensionless checks.

@@ -7,11 +7,11 @@
 //! Функция прибавляет к вектору `f`. Перед первым вызовом `f` должен
 //! быть обнулён вызывающим. Это нужно, чтобы несколько площадок (или
 //! несколько источников вкладов вообще) можно было сложить в один вектор.
-use crate::bfs::{N_GAUSS, GAUSS_POINTS, GAUSS_WEIGHTS, basis_at};
+use crate::BfsAndGeometry::bfs::{N_GAUSS, GAUSS_POINTS, GAUSS_WEIGHTS, basis_at};
 use crate::data::{element_inside, Patch};
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
-use crate::parallel::parallel_accumulate;
+use crate::ElementalFormsOfLoadAndSupport::parallel::parallel_accumulate;
 
 /// Прибавить вклад прямоугольника `(i, j)` в локальный буфер `target`.
 ///
