@@ -217,7 +217,7 @@ fn on_line(lines: &[f64], value: f64) -> bool {
     lines.iter().any(|line| *line == value)
 }
 
-fn element_inside(grid: &Grid, patch: Patch, i: usize, j: usize) -> ProjectResult<bool> {
+pub fn element_inside(grid: &Grid, patch: Patch, i: usize, j: usize) -> ProjectResult<bool> {
     if i >= grid.n_x() || j >= grid.n_y() {
         return Err(ProjectError::OutOfBounds(format!(
             "rectangle ({i}, {j}) is outside the grid"

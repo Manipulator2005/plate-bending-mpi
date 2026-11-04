@@ -1,4 +1,4 @@
-use crate::bfs::{Basis, GAUSS_POINTS, GAUSS_WEIGHTS};
+use crate::bfs::{GAUSS_POINTS, GAUSS_WEIGHTS, basis_at};
 use crate::errors::ProjectError;
 use crate::errors::ProjectResult;
 use crate::grid::Grid;
@@ -42,30 +42,26 @@ pub fn bending_matrix(
     nu: f64,
 ) -> ProjectResult<(LocalMatrix, [f64; 16])> {
     check_material(flexural, nu)?;
-    let material_q = material(flexural, nu);
-    let mut stiffness = [[0.0; 16]; 16];
-    // Внешние два цикла — 4×4 точки Гаусса по ξ и η.
-    for (&xi, &weight_xi) in GAUSS_POINTS.iter().zip(&GAUSS_WEIGHTS) {
-        for (&eta, &weight_eta) in GAUSS_POINTS.iter().zip(&GAUSS_WEIGHTS) {
-            let basis = Basis::basis_at(xi, eta, hx, hy)?;
-            // hx*hy переводит интеграл с единичного квадрата на прямоугольник.
-            let gauss_weight = weight_xi * weight_eta * hx * hy;
-            // Столбец column: кривизна функции N_column один раз умножается на Q.
-            for (column, curvature_s) in basis.b.iter().enumerate() {
-                let q_curvature_s = mul3(&material_q, curvature_s);
-                // Строки только до column: матрица симметрична.
-                for (row, curvature_r) in basis.b.iter().enumerate().take(column + 1) {
-                    let contribution = gauss_weight * dot3(curvature_r, &q_curvature_s);
-                    stiffness[row][column] += contribution;
-                    if row != column {
-                        stiffness[column][row] += contribution;
+    let q = material(flexural, nu);
+    let mut k = [[0.0; 16]; 16];
+    for (&xi, &wa) in GAUSS_POINTS.iter().zip(&GAUSS_WEIGHTS) {
+        for (&eta, &wb) in GAUSS_POINTS.iter().zip(&GAUSS_WEIGHTS) {
+            let basis = basis_at(xi, eta, hx, hy)?;
+            let weight = wa * wb * hx * hy;
+            for (s, bs) in basis.b.iter().enumerate() {
+                let qb = mul3(&q, bs);
+                for (r, br) in basis.b.iter().enumerate().take(s + 1) {
+                    let value = weight * dot3(br, &qb);
+                    k[r][s] += value;
+                    if r != s {
+                        k[s][r] += value;
                     }
                 }
             }
         }
     }
-    let diagonal = std::array::from_fn(|row| stiffness[row][row]);
-    Ok((stiffness, diagonal))
+    let diagonal = std::array::from_fn(|r| k[r][r]);
+    Ok((k, diagonal))
 }
 
 /// K_e u_e одного прямоугольника, посчитанное в точках Гаусса без матрицы
@@ -76,35 +72,27 @@ pub fn element_bending_action(
     nu: f64,
     u: &[f64; 16],
 ) -> ProjectResult<[f64; 16]> {
-    let material_q = material(flexural, nu);
-    let mut local_force = [0.0; 16];
-    // Те же 4×4 точки Гаусса, что и при сборке матрицы.
-    for (&xi, &weight_xi) in GAUSS_POINTS.iter().zip(&GAUSS_WEIGHTS) {
-        for (&eta, &weight_eta) in GAUSS_POINTS.iter().zip(&GAUSS_WEIGHTS) {
-            let basis = Basis::basis_at(xi, eta, hx, hy)?;
-            // Кривизна поля κ = Σ coefficient_s · b(N_s), три компоненты.
-            let mut field_curvature = [0.0; 3];
-            for (coefficient, curvature_s) in u.iter().zip(&basis.b) {
-                for component in 0..3 {
-                    field_curvature[component] += coefficient * curvature_s[component];
+    let q = material(flexural, nu);
+    let mut out = [0.0; 16];
+    for (&xi, &wa) in GAUSS_POINTS.iter().zip(&GAUSS_WEIGHTS) {
+        for (&eta, &wb) in GAUSS_POINTS.iter().zip(&GAUSS_WEIGHTS) {
+            let basis = basis_at(xi, eta, hx, hy)?;
+            let mut curvature = [0.0; 3];
+            for (us, bs) in u.iter().zip(&basis.b) {
+                for c in 0..3 {
+                    curvature[c] += us * bs[c];
                 }
             }
-            let q_field_curvature = mul3(&material_q, &field_curvature);
-            let gauss_weight = weight_xi * weight_eta * hx * hy;
-            // Вклад точки в локальную «силу» каждой из 16 функций.
-            for (force, curvature_r) in local_force.iter_mut().zip(&basis.b) {
-                *force += gauss_weight * dot3(curvature_r, &q_field_curvature);
+            let moment = mul3(&q, &curvature);
+            let weight = wa * wb * hx * hy;
+            for (o, br) in out.iter_mut().zip(&basis.b) {
+                *o += weight * dot3(br, &moment);
             }
         }
     }
-    Ok(local_force)
+    Ok(out)
 }
 
-/// Прибавляет к `out` локальные векторы всех прямоугольников.
-///
-/// Прямоугольники делятся на `nchunks` кусков. Каждый кусок пишет только
-/// в свой буфер, затем буферы складываются, поэтому два потока не пишут
-/// в одну ячейку. `out` не обнуляется.
 pub fn assemble_elements<F>(
     grid: &Grid,
     nchunks: usize,
@@ -149,8 +137,6 @@ where
     Ok(())
 }
 
-/// Прибавляет изгибное произведение Ku всей пластины к `v`.
-/// Вектор `v` не обнуляется. Сила, подушка и закрепления сюда не входят.
 pub fn bending_action(
     grid: &Grid,
     flexural: f64,
@@ -173,8 +159,6 @@ pub fn bending_action(
     })
 }
 
-/// Прибавляет диагональ изгибной жёсткости всей пластины к `diag`.
-/// Вектор `diag` не обнуляется.
 pub fn bending_diagonal(
     grid: &Grid,
     flexural: f64,
@@ -206,7 +190,7 @@ mod tests {
     #[test]
     fn one_gauss_point_matches_the_guide() {
         let xi = GAUSS_POINTS[0];
-        let basis = Basis::basis_at(xi, xi, 1.0, 1.0).unwrap();
+        let basis = basis_at(xi, xi, 1.0, 1.0).unwrap();
         let [nxx, nyy, nxy2] = basis.b[0];
         assert!(close(nxx, -5.09555240775, 1e-10));
         assert!(close(nyy, -5.09555240775, 1e-10));

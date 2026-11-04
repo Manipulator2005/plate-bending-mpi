@@ -1,9 +1,16 @@
+pub mod bc;
 pub mod bending;
 pub mod bfs;
 pub mod data;
 pub mod errors;
+pub mod free;
 pub mod grid;
 pub mod io;
+pub mod load;
 pub mod moments;
+pub mod operator;
+pub mod parallel;
 pub mod pcg;
+pub mod reactions;
 pub mod reduction;
+pub mod support;

@@ -20,3 +20,4 @@ pub enum ProjectError {
     #[error("iterational method is out of iterations: {0}")]
     OutOfIterations(String),
 }
+

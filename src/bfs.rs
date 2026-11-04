@@ -17,6 +17,10 @@ pub const GAUSS_WEIGHTS: [f64; 4] = [
     0.173_927_422_568_726_93,
 ];
 
+/// Число узлов квадратуры по одному направлению.
+/// Совпадает с длиной [`GAUSS_POINTS`] и [`GAUSS_WEIGHTS`].
+pub const N_GAUSS: usize = GAUSS_POINTS.len();
+
 /// Углы эталонного квадрата в фиксированном порядке
 pub const CORNERS: [(usize, usize); 4] = [(0, 0), (1, 0), (1, 1), (0, 1)];
 
@@ -41,33 +45,22 @@ pub struct Basis {
     pub b: [[f64; 3]; 16],
 }
 
-impl Hermite {
-    /// Многочлены Эрмита и их первые и вторые производные в точке t.
-    /// Индекс 0 — левый конец отрезка, индекс 1 — правый.
-    pub fn at(t: f64) -> Self {
-        let t2 = t * t;
-        let t3 = t2 * t;
-        Self {
-            h: [1.0 - 3.0 * t2 + 2.0 * t3, 3.0 * t2 - 2.0 * t3],
-            d_h: [-6.0 * t + 6.0 * t2, 6.0 * t - 6.0 * t2],
-            dd_h: [-6.0 + 12.0 * t, 6.0 - 12.0 * t],
-            g: [t - 2.0 * t2 + t3, -t2 + t3],
-            d_g: [1.0 - 4.0 * t + 3.0 * t2, -2.0 * t + 3.0 * t2],
-            dd_g: [-4.0 + 6.0 * t, -2.0 + 6.0 * t],
-        }
+/// Многочлены Эрмита и их первые и вторые производные в точке t
+pub fn hermite(t: f64) -> Hermite {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    Hermite {
+        h: [1.0 - 3.0 * t2 + 2.0 * t3, 3.0 * t2 - 2.0 * t3],
+        d_h: [-6.0 * t + 6.0 * t2, 6.0 * t - 6.0 * t2],
+        dd_h: [-6.0 + 12.0 * t, 6.0 - 12.0 * t],
+        g: [t - 2.0 * t2 + t3, -t2 + t3],
+        d_g: [1.0 - 4.0 * t + 3.0 * t2, -2.0 * t + 3.0 * t2],
+        dd_g: [-4.0 + 6.0 * t, -2.0 + 6.0 * t],
     }
 }
 
-/// Один множитель функции BFS вдоль оси x или y.
-///
-/// Возвращает `[значение, первая производная, вторая производная]`
-/// по физической координате. `end` выбирает конец отрезка: 0 или 1.
-/// `h` — длина стороны прямоугольника вдоль этой оси.
-///
-/// `slope == false` — множитель значения H. Эталонная координата пробегает
-/// единицу на длине h, поэтому производные делятся на h и h².
-/// `slope == true` — множитель наклона h·G. Множитель h уже стоит перед G,
-/// поэтому первая производная равна G', а вторая — G''/h.
+/// Множитель функции BFS вдоль одной оси: значение, первая и вторая производные.
+/// slope = true означает hG вместо H.
 fn axis_factor(p: &Hermite, end: usize, slope: bool, h: f64) -> [f64; 3] {
     if slope {
         [h * p.g[end], p.d_g[end], p.dd_g[end] / h]
@@ -76,47 +69,39 @@ fn axis_factor(p: &Hermite, end: usize, slope: bool, h: f64) -> [f64; 3] {
     }
 }
 
-impl Basis {
-    /// 16 функций BFS прямоугольника hx × hy в точке (xi, eta) эталонного квадрата.
-    ///
-    /// Углы идут в порядке `CORNERS`. В каждом углу четыре функции со сдвигами
-    /// 0..3: w, w_x, w_y, w_xy. Номер функции равен `4 * номер_угла + сдвиг`.
-    pub fn basis_at(xi: f64, eta: f64, hx: f64, hy: f64) -> ProjectResult<Self> {
-        if !hx.is_finite() || !hy.is_finite() || hx <= 0.0 || hy <= 0.0 {
-            return Err(ProjectError::InvalidArgs(
-                "размеры элемента hx и hy должны быть конечными и положительными".into(),
-            ));
-        }
-        if !(0.0..=1.0).contains(&xi) || !(0.0..=1.0).contains(&eta) {
-            return Err(ProjectError::OutOfBounds(
-                "координаты на эталонном квадрате кси и эта должны лежать в [0, 1]".into(),
-            ));
-        }
-        let px = Hermite::at(xi);
-        let py = Hermite::at(eta);
-        // Для сдвигов 0..3: (наклон по x, наклон по y). false — множитель H, true — h·G.
-        let slopes = [(false, false), (true, false), (false, true), (true, true)];
-        let mut basis = Basis {
-            n: [0.0; 16],
-            nx: [0.0; 16],
-            ny: [0.0; 16],
-            b: [[0.0; 3]; 16],
-        };
-        for (k, (a, b)) in CORNERS.into_iter().enumerate() {
-            for (offset, (sx, sy)) in slopes.into_iter().enumerate() {
-                let fx = axis_factor(&px, a, sx, hx);
-                let fy = axis_factor(&py, b, sy, hy);
-                let r = 4 * k + offset;
-                // N = X·Y. Производные берутся по каждому множителю отдельно.
-                // В кривизне смешанная производная хранится с двойкой.
-                basis.n[r] = fx[0] * fy[0];
-                basis.nx[r] = fx[1] * fy[0];
-                basis.ny[r] = fx[0] * fy[1];
-                basis.b[r] = [fx[2] * fy[0], fx[0] * fy[2], 2.0 * fx[1] * fy[1]];
-            }
-        }
-        Ok(basis)
+/// 16 функций BFS прямоугольника hx × hy в точке (кси, эта) эталонного квадрата
+pub fn basis_at(xi: f64, eta: f64, hx: f64, hy: f64) -> ProjectResult<Basis> {
+    if !hx.is_finite() || !hy.is_finite() || hx <= 0.0 || hy <= 0.0 {
+        return Err(ProjectError::InvalidArgs(
+            "размеры элемента hx и hy должны быть конечными и положительными".into(),
+        ));
     }
+    if !(0.0..=1.0).contains(&xi) || !(0.0..=1.0).contains(&eta) {
+        return Err(ProjectError::OutOfBounds(
+            "координаты на эталонном квадрате кси и эта должны лежать в [0, 1]".into(),
+        ));
+    }
+    let px = hermite(xi);
+    let py = hermite(eta);
+    let slopes = [(false, false), (true, false), (false, true), (true, true)];
+    let mut basis = Basis {
+        n: [0.0; 16],
+        nx: [0.0; 16],
+        ny: [0.0; 16],
+        b: [[0.0; 3]; 16],
+    };
+    for (k, (a, b)) in CORNERS.into_iter().enumerate() {
+        for (offset, (sx, sy)) in slopes.into_iter().enumerate() {
+            let fx = axis_factor(&px, a, sx, hx);
+            let fy = axis_factor(&py, b, sy, hy);
+            let r = 4 * k + offset;
+            basis.n[r] = fx[0] * fy[0];
+            basis.nx[r] = fx[1] * fy[0];
+            basis.ny[r] = fx[0] * fy[1];
+            basis.b[r] = [fx[2] * fy[0], fx[0] * fy[2], 2.0 * fx[1] * fy[1]];
+        }
+    }
+    Ok(basis)
 }
 
 #[cfg(test)]
@@ -128,7 +113,7 @@ mod tests {
 
     #[test]
     fn hermite_ends_match_the_table() {
-        let (p0, p1) = (Hermite::at(0.0), Hermite::at(1.0));
+        let (p0, p1) = (hermite(0.0), hermite(1.0));
         for e in 0..2 {
             let one = |k: usize| if k == e { 1.0 } else { 0.0 };
             assert_eq!(
@@ -168,7 +153,7 @@ mod tests {
 
     /// (w, w_x, w_y, w_xy, w_xx, w_yy) поля BFS в одной точке
     fn field(d: &[f64; 16], xi: f64, eta: f64, hx: f64, hy: f64) -> [f64; 6] {
-        let bs = Basis::basis_at(xi, eta, hx, hy).unwrap();
+        let bs = basis_at(xi, eta, hx, hy).unwrap();
         let mut out = [0.0; 6];
         for (r, &dr) in d.iter().enumerate() {
             let [bxx, byy, bxy2] = bs.b[r];
@@ -256,8 +241,8 @@ mod tests {
 
     #[test]
     fn bad_arguments_are_rejected() {
-        assert!(Basis::basis_at(0.5, 0.5, 0.0, 1.0).is_err());
-        assert!(Basis::basis_at(0.5, 0.5, 1.0, f64::NAN).is_err());
-        assert!(Basis::basis_at(1.5, 0.5, 1.0, 1.0).is_err());
+        assert!(basis_at(0.5, 0.5, 0.0, 1.0).is_err());
+        assert!(basis_at(0.5, 0.5, 1.0, f64::NAN).is_err());
+        assert!(basis_at(1.5, 0.5, 1.0, 1.0).is_err());
     }
 }
