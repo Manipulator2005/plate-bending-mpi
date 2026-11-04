@@ -1,4 +1,4 @@
-use super::{format_row, FileInput, Scales};
+use super::{FileInput, Scales, format_row, is_pmf};
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
 
@@ -20,27 +20,39 @@ pub struct StageOneResult<'a> {
     pub seconds: f64,
 }
 
-pub fn write_output(path: Option<&Path>, content: &str) -> ProjectResult<()> {
+/// Write the stage-one result to `path`, or to standard output when there is no path.
+///
+/// The text is the same in both cases. A `.pmf` path is rejected, see [`save_stage_one`].
+pub fn write_stage_one(path: Option<&Path>, result: &StageOneResult<'_>) -> ProjectResult<()> {
     match path {
-        Some(path) => fs::write(path, content)?,
-        None => {
-            let mut stdout = io::stdout().lock();
-            stdout.write_all(content.as_bytes())?;
-        }
+        Some(path) => save_stage_one(path, result),
+        None => write_text(&mut io::stdout().lock(), &format_stage_one(result)?),
     }
+}
+
+fn write_text(writer: &mut impl Write, text: &str) -> ProjectResult<()> {
+    writer.write_all(text.as_bytes())?;
+    writer.flush()?;
     Ok(())
 }
 
-pub fn save_stage_one(path: Option<&Path>, result: &StageOneResult<'_>) -> ProjectResult<()> {
-    write_output(path, &format_stage_one(result)?)
+/// Write the stage-one result to its own text file.
+///
+/// The path is the result file. A `.pmf` path is rejected: grid files stay input.
+pub fn save_stage_one(path: &Path, result: &StageOneResult<'_>) -> ProjectResult<()> {
+    if is_pmf(path) {
+        return Err(ProjectError::InvalidArgs(
+            "stage-one result is written to its own text file, not to a grid file".into(),
+        ));
+    }
+    fs::write(path, format_stage_one(result)?)?;
+    Ok(())
 }
 
 pub fn format_stage_one(result: &StageOneResult<'_>) -> ProjectResult<String> {
     let grid = result.input.data.grid();
-    let n_dofs = grid.n_dofs();
-    let n_rect = grid.n_x() * grid.n_y();
-    expect_length("reactions", result.reactions, n_dofs)?;
-    expect_length("moments", result.moments, n_rect)?;
+    expect_length("reactions", result.reactions, grid.n_dofs())?;
+    expect_length("moments", result.moments, grid.n_x() * grid.n_y())?;
     if !result.residual.is_finite() || !result.seconds.is_finite() || result.seconds < 0.0 {
         return Err(ProjectError::InvalidArgs(
             "residual must be finite and seconds must be finite and nonnegative".into(),
@@ -49,16 +61,15 @@ pub fn format_stage_one(result: &StageOneResult<'_>) -> ProjectResult<String> {
 
     let mut text = super::input::format_input(result.input);
     text.push_str(&format_scales(result.input.scales));
-    text.push_str(&format!("residual {}\n", result.residual));
-    text.push_str(&format!("seconds {}\n", result.seconds));
+    text.push_str(&format!(
+        "residual {}\nseconds {}\n",
+        result.residual, result.seconds
+    ));
     text.push_str(&format_deflection(grid, result.displacement)?);
     text.push_str("reactions\n");
     text.push_str(&format_row(result.reactions));
     text.push('\n');
-    text.push_str("moments\n");
-    for triple in result.moments {
-        text.push_str(&format!("{} {} {}\n", triple[0], triple[1], triple[2]));
-    }
+    text.push_str(&format_moments(result.moments));
     Ok(text)
 }
 
@@ -66,24 +77,29 @@ pub fn format_stage_one(result: &StageOneResult<'_>) -> ProjectResult<String> {
 ///
 /// `displacement` has four entries per node, in that order.
 /// Each line is `x y w wx wy wxy` on the dimensionless grid.
-pub fn format_deflection(grid: &Grid, displacement: &[f64]) -> ProjectResult<String> {
+fn format_deflection(grid: &Grid, displacement: &[f64]) -> ProjectResult<String> {
     expect_length("displacement", displacement, grid.n_dofs())?;
     let mut text = String::from("deflection\nx y w wx wy wxy\n");
     for j in 0..grid.y_lines().len() {
         for i in 0..grid.x_lines().len() {
+            let x = grid.x_lines()[i];
+            let y = grid.y_lines()[j];
             let [w, wx, wy, wxy] = grid.node_dofs(i, j)?;
             text.push_str(&format!(
-                "{} {} {} {} {} {}\n",
-                grid.x_lines()[i],
-                grid.y_lines()[j],
-                displacement[w],
-                displacement[wx],
-                displacement[wy],
-                displacement[wxy],
+                "{x} {y} {} {} {} {}\n",
+                displacement[w], displacement[wx], displacement[wy], displacement[wxy],
             ));
         }
     }
     Ok(text)
+}
+
+fn format_moments(moments: &[[f64; 3]]) -> String {
+    let mut text = String::from("moments\n");
+    for [mx, my, mxy] in moments {
+        text.push_str(&format!("{mx} {my} {mxy}\n"));
+    }
+    text
 }
 
 fn format_scales(scales: Scales) -> String {
@@ -104,7 +120,7 @@ fn expect_length<T>(name: &str, values: &[T], n: usize) -> ProjectResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{format_deflection, format_stage_one, StageOneResult};
+    use super::{StageOneResult, format_deflection, format_stage_one};
     use crate::io::parse_input;
 
     const STAGE_ONE: &str = "\
@@ -138,15 +154,17 @@ q 1
         assert!(text.contains("residual 0.5"));
         assert!(text.contains("x y w wx wy wxy"));
         assert!(text.contains("moments"));
-        assert!(format_stage_one(&StageOneResult {
-            input: &input,
-            displacement: &displacement,
-            moments: &[[0.0, 0.0, 0.0]],
-            reactions: &reactions,
-            residual: 0.0,
-            seconds: 0.0,
-        })
-        .is_err());
+        assert!(
+            format_stage_one(&StageOneResult {
+                input: &input,
+                displacement: &displacement,
+                moments: &[[0.0, 0.0, 0.0]],
+                reactions: &reactions,
+                residual: 0.0,
+                seconds: 0.0,
+            })
+            .is_err()
+        );
     }
 
     #[test]
@@ -175,5 +193,47 @@ q 1
         let text = format_deflection(grid, &displacement).unwrap();
         assert!(text.contains("1 1 10 20 30 40"));
         assert!(format_deflection(grid, &[0.0]).is_err());
+    }
+
+    #[test]
+    fn stage_one_result_is_its_own_file() {
+        let input = parse_input(STAGE_ONE).unwrap();
+        let n = input.data.grid().n_dofs();
+        let path = std::env::temp_dir().join("plate-bending-stage-one.txt");
+        let result = StageOneResult {
+            input: &input,
+            displacement: &vec![0.0; n],
+            moments: &vec![[0.0, 0.0, 0.0]; 16],
+            reactions: &vec![0.0; n],
+            residual: 0.5,
+            seconds: 0.01,
+        };
+        super::save_stage_one(&path, &result).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(text, format_stage_one(&result).unwrap());
+        assert!(text.starts_with("x "));
+        assert!(super::save_stage_one(std::path::Path::new("result.pmf"), &result).is_err());
+        assert!(super::write_stage_one(Some(std::path::Path::new("result.pmf")), &result).is_err());
+    }
+
+    #[test]
+    fn stream_gets_the_same_text_as_the_file() {
+        let input = parse_input(STAGE_ONE).unwrap();
+        let n = input.data.grid().n_dofs();
+        let result = StageOneResult {
+            input: &input,
+            displacement: &vec![0.0; n],
+            moments: &vec![[0.0, 0.0, 0.0]; 16],
+            reactions: &vec![0.0; n],
+            residual: 0.5,
+            seconds: 0.01,
+        };
+        let mut stream = Vec::new();
+        super::write_text(&mut stream, &format_stage_one(&result).unwrap()).unwrap();
+        assert_eq!(
+            String::from_utf8(stream).unwrap(),
+            format_stage_one(&result).unwrap()
+        );
     }
 }

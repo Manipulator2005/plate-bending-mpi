@@ -1,8 +1,17 @@
+//! Text problem, PMF grid and the stage-one result file.
+//!
+//! `input` reads the problem and makes it dimensionless.
+//! `pmf` recovers the coordinate lines and `r3_material` from a grid file.
+//! `output` writes the stage-one result to its own text file or to standard output.
+
+use std::path::Path;
+
 mod input;
 mod output;
+mod pmf;
 
-pub use input::{format_input, load_input, parse_input, read_input, save_input};
-pub use output::{format_deflection, format_stage_one, save_stage_one, write_output};
+pub use input::{load_input, parse_input, save_input};
+pub use output::{StageOneResult, format_stage_one, save_stage_one, write_stage_one};
 
 /// Scales taken from the input before the problem is made dimensionless.
 ///
@@ -21,6 +30,11 @@ pub struct Scales {
 pub struct FileInput {
     pub data: crate::data::Data,
     pub scales: Scales,
+}
+
+pub(super) fn is_pmf(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pmf"))
 }
 
 pub(super) fn format_row(values: &[f64]) -> String {

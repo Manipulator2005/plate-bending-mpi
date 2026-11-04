@@ -1,44 +1,224 @@
-use super::{format_row, FileInput, Scales};
+//! Problem text and a `.pmf` grid, then the dimensionless `Data`.
+//!
+//! A text file lists `x`, `y`, `D`, `nu`, `pillow`, `ks`, `load` and `q`.
+//! `grid <path>` takes the lines and the material from that mesh instead.
+//! A `.pmf` file alone has no pillow or load: both patches cover the plate,
+//! `ks` is 0 and `q` is 0. Scales come from this problem, and `Data` is scaled
+//! before it is returned.
+
+use super::{FileInput, Scales, format_row, is_pmf};
 use crate::data::Data;
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
 
 use std::fs;
-use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-pub fn read_input(path: Option<&Path>) -> ProjectResult<String> {
-    match path {
-        Some(path) => Ok(fs::read_to_string(path)?),
-        None => {
-            let mut buffer = String::new();
-            io::stdin().read_to_string(&mut buffer)?;
-            Ok(buffer)
+/// Read a problem from a text file or from a PMF grid.
+///
+/// A `grid` path inside the text is resolved from the text file's directory.
+pub fn load_input(path: &Path) -> ProjectResult<FileInput> {
+    if is_pmf(path) {
+        return problem_from_mesh(path);
+    }
+    let text = fs::read_to_string(path)?;
+    parse_text(&text, path.parent())
+}
+
+/// Write the dimensionless problem as text.
+pub fn save_input(path: &Path, input: &FileInput) -> ProjectResult<()> {
+    fs::write(path, format_input(input))?;
+    Ok(())
+}
+
+/// Parse problem text, choose scales from it, and store the dimensionless `Data`.
+///
+/// `pillow` and `load` are `x0 x1 y0 y1`. `density` defaults to 1 when the
+/// text has no grid file. Blank lines and `#` comments are ignored.
+pub fn parse_input(text: &str) -> ProjectResult<FileInput> {
+    parse_text(text, None)
+}
+
+fn parse_text(text: &str, directory: Option<&Path>) -> ProjectResult<FileInput> {
+    let mut problem = TextProblem::default();
+    for (index, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
         }
+        problem.read_line(line, index + 1)?;
+    }
+    scale_problem(problem.into_data(directory)?)
+}
+
+/// Fields collected from the problem text. Absent fields stay `None` until
+/// `into_data` fills them from a grid file or reports a missing key.
+#[derive(Default)]
+struct TextProblem {
+    x: Option<Vec<f64>>,
+    y: Option<Vec<f64>>,
+    flexural: Option<f64>,
+    nu: Option<f64>,
+    density: Option<f64>,
+    pillow: Option<[f64; 4]>,
+    ks: Option<f64>,
+    load: Option<[f64; 4]>,
+    q: Option<f64>,
+    grid: Option<String>,
+}
+
+impl TextProblem {
+    fn read_line(&mut self, line: &str, line_no: usize) -> ProjectResult<()> {
+        let (key, rest) = key_and_rest(line, line_no)?;
+        match key {
+            "grid" => set_once(&mut self.grid, grid_token(rest, line_no)?, "grid", line_no),
+            "x" => set_once(&mut self.x, number_list(rest, "x", line_no)?, "x", line_no),
+            "y" => set_once(&mut self.y, number_list(rest, "y", line_no)?, "y", line_no),
+            "D" => set_once(
+                &mut self.flexural,
+                one_number(rest, "D", line_no)?,
+                "D",
+                line_no,
+            ),
+            "nu" => set_once(
+                &mut self.nu,
+                one_number(rest, "nu", line_no)?,
+                "nu",
+                line_no,
+            ),
+            "density" => set_once(
+                &mut self.density,
+                one_number(rest, "density", line_no)?,
+                "density",
+                line_no,
+            ),
+            "ks" => set_once(
+                &mut self.ks,
+                one_number(rest, "ks", line_no)?,
+                "ks",
+                line_no,
+            ),
+            "q" => set_once(&mut self.q, one_number(rest, "q", line_no)?, "q", line_no),
+            "pillow" => set_once(
+                &mut self.pillow,
+                four_numbers(rest, "pillow", line_no)?,
+                "pillow",
+                line_no,
+            ),
+            "load" => set_once(
+                &mut self.load,
+                four_numbers(rest, "load", line_no)?,
+                "load",
+                line_no,
+            ),
+            other => Err(ProjectError::ParseInput(format!(
+                "unknown key {other} on line {line_no}"
+            ))),
+        }
+    }
+
+    fn into_data(mut self, directory: Option<&Path>) -> ProjectResult<Data> {
+        if let Some(path) = self.grid.take() {
+            fill_from_mesh(&mut self, &grid_file(directory, &path))?;
+        }
+        let grid = Grid::new(&required(self.x, "x")?, &required(self.y, "y")?)?;
+        Data::new(
+            grid,
+            required(self.flexural, "D")?,
+            required(self.nu, "nu")?,
+            self.density.unwrap_or(1.0),
+            required(self.pillow, "pillow")?,
+            required(self.ks, "ks")?,
+            required(self.load, "load")?,
+            required(self.q, "q")?,
+        )
     }
 }
 
-pub fn load_input(path: Option<&Path>) -> ProjectResult<FileInput> {
-    parse_input(&read_input(path)?)
+/// Geometry and material come from the mesh. The mesh has no pillow or load.
+fn problem_from_mesh(path: &Path) -> ProjectResult<FileInput> {
+    let mesh = super::pmf::load_tensor_mesh(path)?;
+    let whole_plate = [0.0, mesh.grid.lx(), 0.0, mesh.grid.ly()];
+    let data = Data::new(
+        mesh.grid,
+        mesh.flexural,
+        mesh.nu,
+        mesh.density,
+        whole_plate,
+        0.0,
+        whole_plate,
+        0.0,
+    )?;
+    scale_problem(data)
 }
 
-pub fn save_input(path: Option<&Path>, input: &FileInput) -> ProjectResult<()> {
-    super::output::write_output(path, &format_input(input))
+fn fill_from_mesh(problem: &mut TextProblem, path: &Path) -> ProjectResult<()> {
+    let mesh = super::pmf::load_tensor_mesh(path)?;
+    problem.x = Some(use_mesh_lines(problem.x.take(), mesh.grid.x_lines(), "x")?);
+    problem.y = Some(use_mesh_lines(problem.y.take(), mesh.grid.y_lines(), "y")?);
+    problem.flexural = Some(use_mesh_value(problem.flexural.take(), mesh.flexural, "D")?);
+    problem.nu = Some(use_mesh_value(problem.nu.take(), mesh.nu, "nu")?);
+    problem.density = Some(use_mesh_value(
+        problem.density.take(),
+        mesh.density,
+        "density",
+    )?);
+    Ok(())
 }
 
-/// Read the text, choose scales from that problem, then store the dimensionless `Data`.
-///
-/// Required keys: `x`, `y`, `D`, `nu`, `pillow`, `ks`, `load`, `q`.
-/// `pillow` and `load` are `x0 x1 y0 y1`. `density` defaults to 1.
-/// Blank lines and `#` comments are ignored.
-pub fn parse_input(text: &str) -> ProjectResult<FileInput> {
-    let data = parse_data(text)?;
+/// Take the mesh value. A value already written in the text must be the same.
+fn use_mesh_lines(written: Option<Vec<f64>>, mesh: &[f64], key: &str) -> ProjectResult<Vec<f64>> {
+    match written {
+        None => Ok(mesh.to_vec()),
+        Some(written) if same_numbers(&written, mesh) => Ok(written),
+        Some(_) => Err(ProjectError::ParseInput(format!(
+            "{key} does not match the grid file"
+        ))),
+    }
+}
+
+fn use_mesh_value(written: Option<f64>, mesh: f64, key: &str) -> ProjectResult<f64> {
+    match written {
+        None => Ok(mesh),
+        Some(written) if written == mesh => Ok(written),
+        Some(_) => Err(ProjectError::ParseInput(format!(
+            "{key} does not match the grid file"
+        ))),
+    }
+}
+
+fn same_numbers(written: &[f64], mesh: &[f64]) -> bool {
+    written.len() == mesh.len() && written.iter().zip(mesh).all(|(left, right)| left == right)
+}
+
+fn scale_problem(data: Data) -> ProjectResult<FileInput> {
     let scales = scales_of(&data);
     let data = data.scale(scales.l0, scales.d0, scales.m0, scales.w0)?;
     Ok(FileInput { data, scales })
 }
 
-pub fn format_input(input: &FileInput) -> String {
+fn scales_of(data: &Data) -> Scales {
+    Scales {
+        l0: data.grid().lx().max(data.grid().ly()),
+        d0: data.flexural(),
+        m0: data.density(),
+        w0: 1.0,
+    }
+}
+
+/// A relative grid path is taken from `directory` when the text came from a file.
+fn grid_file(directory: Option<&Path>, written: &str) -> PathBuf {
+    let path = Path::new(written);
+    if path.is_absolute() {
+        return path.to_path_buf();
+    }
+    match directory {
+        Some(directory) => directory.join(path),
+        None => path.to_path_buf(),
+    }
+}
+
+pub(super) fn format_input(input: &FileInput) -> String {
     let data = &input.data;
     let grid = data.grid();
     let pillow = data.pillow();
@@ -73,92 +253,43 @@ q {q}
     )
 }
 
-fn parse_data(text: &str) -> ProjectResult<Data> {
-    let mut x = None;
-    let mut y = None;
-    let mut flexural = None;
-    let mut nu = None;
-    let mut density = None;
-    let mut pillow = None;
-    let mut ks = None;
-    let mut load = None;
-    let mut q = None;
-
-    for (index, raw) in text.lines().enumerate() {
-        let line_no = index + 1;
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let (key, values) = split_record(line, line_no)?;
-        match key {
-            "x" => assign(&mut x, values, "x", line_no)?,
-            "y" => assign(&mut y, values, "y", line_no)?,
-            "D" => assign(&mut flexural, one(values, "D", line_no)?, "D", line_no)?,
-            "nu" => assign(&mut nu, one(values, "nu", line_no)?, "nu", line_no)?,
-            "density" => assign(
-                &mut density,
-                one(values, "density", line_no)?,
-                "density",
-                line_no,
-            )?,
-            "pillow" => assign(&mut pillow, four(values, "pillow", line_no)?, "pillow", line_no)?,
-            "ks" => assign(&mut ks, one(values, "ks", line_no)?, "ks", line_no)?,
-            "load" => assign(&mut load, four(values, "load", line_no)?, "load", line_no)?,
-            "q" => assign(&mut q, one(values, "q", line_no)?, "q", line_no)?,
-            other => {
-                return Err(ProjectError::ParseInput(format!(
-                    "unknown key {other} on line {line_no}"
-                )));
-            }
-        }
-    }
-
-    let grid = Grid::new(&required(x, "x")?, &required(y, "y")?)?;
-    Data::new(
-        grid,
-        required(flexural, "D")?,
-        required(nu, "nu")?,
-        density.unwrap_or(1.0),
-        required(pillow, "pillow")?,
-        required(ks, "ks")?,
-        required(load, "load")?,
-        required(q, "q")?,
-    )
-}
-
-fn scales_of(data: &Data) -> Scales {
-    let grid = data.grid();
-    Scales {
-        l0: grid.lx().max(grid.ly()),
-        d0: data.flexural(),
-        m0: data.density(),
-        w0: 1.0,
-    }
-}
-
-fn split_record(line: &str, line_no: usize) -> ProjectResult<(&str, Vec<f64>)> {
-    let mut parts = line.split_whitespace();
-    let key = parts.next().ok_or_else(|| {
-        ProjectError::ParseInput(format!("empty record on line {line_no}"))
-    })?;
+fn key_and_rest(line: &str, line_no: usize) -> ProjectResult<(&str, &str)> {
+    let (key, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
     let key = key.trim_end_matches(':');
     if key.is_empty() {
         return Err(ProjectError::ParseInput(format!(
             "missing key on line {line_no}"
         )));
     }
-    let mut values = Vec::new();
-    for token in parts {
-        let value = token.parse::<f64>().map_err(|_| {
-            ProjectError::ParseInput(format!("cannot parse {token} on line {line_no}"))
-        })?;
-        values.push(value);
-    }
-    Ok((key, values))
+    Ok((key, rest.trim()))
 }
 
-fn one(values: Vec<f64>, key: &str, line_no: usize) -> ProjectResult<f64> {
+fn grid_token(rest: &str, line_no: usize) -> ProjectResult<String> {
+    if rest.is_empty() {
+        return Err(ProjectError::ParseInput(format!(
+            "key grid on line {line_no} expects a path"
+        )));
+    }
+    Ok(rest.to_string())
+}
+
+fn number_list(rest: &str, key: &str, line_no: usize) -> ProjectResult<Vec<f64>> {
+    if rest.is_empty() {
+        return Err(ProjectError::ParseInput(format!(
+            "key {key} on line {line_no} expects a number"
+        )));
+    }
+    rest.split_whitespace()
+        .map(|token| {
+            token.parse::<f64>().map_err(|_| {
+                ProjectError::ParseInput(format!("cannot parse {token} on line {line_no}"))
+            })
+        })
+        .collect()
+}
+
+fn one_number(rest: &str, key: &str, line_no: usize) -> ProjectResult<f64> {
+    let values = number_list(rest, key, line_no)?;
     if values.len() != 1 {
         return Err(ProjectError::ParseInput(format!(
             "key {key} on line {line_no} expects one number"
@@ -167,7 +298,8 @@ fn one(values: Vec<f64>, key: &str, line_no: usize) -> ProjectResult<f64> {
     Ok(values[0])
 }
 
-fn four(values: Vec<f64>, key: &str, line_no: usize) -> ProjectResult<[f64; 4]> {
+fn four_numbers(rest: &str, key: &str, line_no: usize) -> ProjectResult<[f64; 4]> {
+    let values = number_list(rest, key, line_no)?;
     if values.len() != 4 {
         return Err(ProjectError::ParseInput(format!(
             "key {key} on line {line_no} expects four numbers"
@@ -176,7 +308,7 @@ fn four(values: Vec<f64>, key: &str, line_no: usize) -> ProjectResult<[f64; 4]> 
     Ok([values[0], values[1], values[2], values[3]])
 }
 
-fn assign<T>(slot: &mut Option<T>, value: T, key: &str, line_no: usize) -> ProjectResult<()> {
+fn set_once<T>(slot: &mut Option<T>, value: T, key: &str, line_no: usize) -> ProjectResult<()> {
     if slot.is_some() {
         return Err(ProjectError::ParseInput(format!(
             "duplicate key {key} on line {line_no}"
@@ -260,21 +392,68 @@ q 1
     fn missing_and_broken_records_are_rejected() {
         assert!(parse_input("x 0 1\ny 0 1\n").is_err());
         assert!(parse_input(&STAGE_ONE.replace("D 1", "D not-a-number")).is_err());
-        assert!(parse_input(&STAGE_ONE.replace(
-            "pillow 0.2 0.8 0.25 0.75",
-            "pillow 0.1 0.8 0.25 0.75"
-        ))
-        .is_err());
+        assert!(
+            parse_input(&STAGE_ONE.replace("pillow 0.2 0.8 0.25 0.75", "pillow 0.1 0.8 0.25 0.75"))
+                .is_err()
+        );
     }
 
     #[test]
     fn file_roundtrip() {
         let input = parse_input(STAGE_ONE).unwrap();
         let path: PathBuf = std::env::temp_dir().join("plate-bending-io-test.txt");
-        super::save_input(Some(&path), &input).unwrap();
-        let loaded = super::load_input(Some(&path)).unwrap();
+        super::save_input(&path, &input).unwrap();
+        let loaded = super::load_input(&path).unwrap();
         fs::remove_file(&path).unwrap();
         assert_eq!(loaded.data.nu(), input.data.nu());
         assert_eq!(loaded.data.pillow().x0(), input.data.pillow().x0());
+    }
+
+    #[test]
+    fn both_grid_files_load_the_same_plate() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("grids");
+        let created = super::load_input(&root.join("tensor-3x3.pmf")).unwrap();
+        let permuted = super::load_input(&root.join("tensor-3x3-permuted.pmf")).unwrap();
+        assert_eq!(created.data.grid().x_lines(), &[0.0, 0.25, 0.625, 1.0][..]);
+        assert_eq!(created.data.grid().y_lines(), &[0.0, 0.125, 0.5, 1.0][..]);
+        assert!(created.data.grid().x_lines()[0].is_sign_positive());
+        assert_eq!(
+            permuted.data.grid().x_lines(),
+            created.data.grid().x_lines()
+        );
+        assert_eq!(
+            permuted.data.grid().y_lines(),
+            created.data.grid().y_lines()
+        );
+        assert_eq!(created.data.flexural(), 1.0);
+        assert_eq!(created.data.density(), 1.0);
+        assert_eq!(created.data.nu(), 0.3);
+        assert_eq!(created.data.ks(), 0.0);
+        assert_eq!(created.data.q(), 0.0);
+        assert_eq!(permuted.data.flexural(), created.data.flexural());
+    }
+
+    #[test]
+    fn grid_path_supplies_geometry_and_keeps_the_load() {
+        let mesh = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("grids/tensor-3x3.pmf");
+        let text = format!(
+            "\
+grid {mesh}
+pillow 0 0.25 0 0.125
+ks 10
+load 0.25 0.625 0.125 0.5
+q 1
+",
+            mesh = mesh.display()
+        );
+        let input = parse_input(&text).unwrap();
+        assert_eq!(input.data.grid().x_lines(), &[0.0, 0.25, 0.625, 1.0][..]);
+        assert_eq!(input.data.flexural(), 1.0);
+        assert_eq!(input.data.nu(), 0.3);
+        assert_eq!(input.data.ks(), 10.0);
+        assert_eq!(input.data.q(), 1.0);
+        assert!(input.data.on_pillow(0, 0).unwrap());
+        assert!(input.data.on_load(1, 1).unwrap());
+        assert!(parse_input(&text.replace("q 1", "D 4\nq 1")).is_err());
     }
 }

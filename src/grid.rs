@@ -39,20 +39,22 @@ impl Grid {
         4 * self.n_nodes()
     }
 
-    /// the same as L_x
+    /// the same as L_x (length of the grid along x)
     pub fn lx(&self) -> f64 {
         self.x[self.x.len() - 1]
     }
 
-    /// the same as L_y
+    /// the same as L_y (length of the grid along y)
     pub fn ly(&self) -> f64 {
         self.y[self.y.len() - 1]
     }
 
+    /// Get x lines from Grid
     pub fn x_lines(&self) -> &[f64] {
         &self.x
     }
 
+    /// Get y lines from Grid
     pub fn y_lines(&self) -> &[f64] {
         &self.y
     }
@@ -124,6 +126,7 @@ impl Grid {
     }
 }
 
+/// Check if the lines are valid: at least two, finite, start at 0, strictly increasing.
 fn check_lines(line: &[f64], axis: &str) -> ProjectResult<()> {
     if line.len() < 2 {
         return Err(ProjectError::InvalidArgs(format!(

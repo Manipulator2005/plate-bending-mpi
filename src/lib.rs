@@ -1,6 +1,7 @@
 pub mod bc;
 pub mod bending;
 pub mod bfs;
+pub mod cli;
 pub mod data;
 pub mod errors;
 pub mod free;
