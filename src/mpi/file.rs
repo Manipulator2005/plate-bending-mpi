@@ -166,8 +166,112 @@ impl FileSession<'_> {
     }
 }
 
+/// Все процессы вызывают функцию с одним и тем же путём и режимом.
+pub fn with_file<R>(
+    ctx: &Context,
+    path: &Path,
+    mode: FileMode,
+    body: impl FnOnce(&mut FileSession<'_>) -> R,
+) -> R {
+    ctx.assert_thread();
+    let path = CString::new(path.as_os_str().as_bytes());
+    let mode_id = match mode {
+        FileMode::Write => 0,
+        FileMode::Read => 1,
+    };
+    let mut lo = 0;
+    let mut hi = 0;
+    ctx.world
+        .all_reduce_into(&mode_id, &mut lo, SystemOperation::min());
+    ctx.world
+        .all_reduce_into(&mode_id, &mut hi, SystemOperation::max());
+    ctx.agree(OP_OPEN, path.is_ok() && lo == hi);
+    let path = path.unwrap();
+    let root = ctx.world.process_at_rank(0);
+    let mut name_len = path.as_bytes().len() as u64;
+    root.broadcast_into(&mut name_len);
+    ctx.agree(OP_OPEN, name_len <= i32::MAX as u64);
+    let mut name = vec![0u8; name_len as usize];
+    if ctx.rank() == 0 {
+        name.copy_from_slice(path.as_bytes());
+    }
+    root.broadcast_into(&mut name);
+    ctx.agree(OP_OPEN, name == path.as_bytes());
+
+    let mut owner = FileOwner {
+        ctx,
+        raw: unsafe { ffi::RSMPI_FILE_NULL },
+        open: false,
+    };
+    unsafe {
+        owner.open = true;
+        let access = match mode {
+            FileMode::Write => ffi::MPI_MODE_CREATE | ffi::MPI_MODE_WRONLY,
+            FileMode::Read => ffi::MPI_MODE_RDONLY,
+        };
+        ctx.check(ffi::MPI_File_open(
+            ctx.world.as_raw(),
+            path.as_ptr(),
+            access as i32,
+            ffi::RSMPI_INFO_NULL,
+            &mut owner.raw,
+        ));
+        ctx.check(ffi::MPI_File_set_view(
+            owner.raw,
+            0,
+            ffi::RSMPI_UINT8_T,
+            ffi::RSMPI_UINT8_T,
+            c"native".as_ptr(),
+            ffi::RSMPI_INFO_NULL,
+        ));
+    }
+
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let mut session = FileSession {
+            ctx,
+            raw: owner.raw,
+            mode,
+        };
+        body(&mut session)
+    }));
+    let value = match result {
+        Ok(value) => value,
+        Err(_) => ctx.abort(93),
+    };
+    unsafe {
+        ctx.check(ffi::MPI_File_close(&mut owner.raw));
+    }
+    owner.open = false;
+    value
+}
+
 fn fit_offset(offset: u64) -> Option<u64> {
     ffi::MPI_Offset::try_from(offset)
         .ok()
         .map(|value| value as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FileMode, with_file};
+    use crate::mpi::Context;
+    use std::fs;
+
+    #[test]
+    fn one_process_roundtrip_keeps_little_endian_values() {
+        let ctx = Context::initialize().expect("MPI");
+        let path = std::env::temp_dir().join(format!("plate-mpi-{}", std::process::id()));
+        let values = [1.0, -2.5, 4.0];
+        with_file(&ctx, &path, FileMode::Write, |file| {
+            file.write_f64_at_all(8, &values);
+            file.set_size(8 + 8 * values.len() as u64);
+        });
+        let mut loaded = [0.0; 3];
+        with_file(&ctx, &path, FileMode::Read, |file| {
+            assert_eq!(file.size(), 32);
+            file.read_f64_at_all(8, &mut loaded);
+        });
+        fs::remove_file(&path).unwrap();
+        assert_eq!(loaded, values);
+    }
 }
