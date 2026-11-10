@@ -1,7 +1,7 @@
 use crate::errors::ProjectError;
 use crate::errors::ProjectResult;
 
-/// Bogner–Fox–Schmit basis on \([0,1]\). Structure contains
+/// Bogner–Fox–Schmit basis on \[0,1\]. Structure contains
 /// BFS functions and their derivatives.
 #[derive(Debug, Clone, Copy)]
 pub struct BFSbasis {
