@@ -3,8 +3,8 @@
 //! A text file lists `x`, `y`, `D`, `nu`, `pillow`, `ks`, `load` and `q`.
 //! `grid <path>` takes the lines and the material from that mesh instead.
 //! A `.pmf` file alone has no pillow or load: both patches cover the plate,
-//! `ks` is 0 and `q` is 0. Scales come from this problem, and `Data` is scaled
-//! before it is returned.
+//! `ks` is 0 and `q` is 0. Viscosity is zero. Scales come from this
+//! problem, and `Data` is scaled before it is returned.
 
 use super::{FileInput, Scales, format_row, is_pmf};
 use crate::data::Data;
@@ -131,6 +131,7 @@ impl TextProblem {
             required(self.ks, "ks")?,
             required(self.load, "load")?,
             required(self.q, "q")?,
+            |_, _| 0.0,
         )
     }
 }
@@ -148,6 +149,7 @@ fn problem_from_mesh(path: &Path) -> ProjectResult<FileInput> {
         0.0,
         whole_plate,
         0.0,
+        |_, _| 0.0,
     )?;
     scale_problem(data)
 }
@@ -350,6 +352,7 @@ q 1
         assert_eq!(input.scales.w0, 1.0);
         assert!(input.data.on_load(1, 2).unwrap());
         assert!(!input.data.on_pillow(0, 0).unwrap());
+        assert_eq!(input.data.eta(0.5, 0.25), 0.0);
     }
 
     #[test]

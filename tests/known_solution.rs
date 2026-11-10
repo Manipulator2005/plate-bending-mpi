@@ -51,7 +51,7 @@ fn lines(length: f64, n: usize) -> Vec<f64> {
 fn solve_on_uniform_mesh(n: usize, nthreads: usize) -> Errors {
     let grid = Grid::new(&lines(LX, n), &lines(LY, n)).unwrap();
     let whole = [0.0, LX, 0.0, LY];
-    let data = Data::new(grid, D, NU, 1.0, whole, 0.0, whole, 1.0).unwrap();
+    let data = Data::new(grid, D, NU, 1.0, whole, 0.0, whole, 1.0, |_, _| 0.0).unwrap();
     let grid = data.grid();
     let (pillow, patch) = (data.pillow(), data.load());
 

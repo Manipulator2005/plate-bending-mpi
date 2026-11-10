@@ -124,6 +124,11 @@ impl Grid {
         }
         Ok(dofs)
     }
+
+    pub fn nodes(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let n_x = self.x.len();
+        (0..self.y.len()).flat_map(move |j| (0..n_x).map(move |i| (i, j)))
+    }
 }
 
 /// Check if the lines are valid: at least two, finite, start at 0, strictly increasing.

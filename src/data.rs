@@ -1,3 +1,6 @@
+use std::fmt;
+use std::sync::Arc;
+
 use crate::errors::ProjectError;
 use crate::errors::ProjectResult;
 use crate::grid::Grid;
@@ -53,7 +56,7 @@ impl Patch {
 }
 
 /// Static problem: grid, material, pillow and transverse load.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Data {
     grid: Grid,
     /// Flexural rigidity \(D\).
@@ -65,6 +68,8 @@ pub struct Data {
     ks: f64,
     load: Patch,
     q: f64,
+    /// Bending viscosity \(\eta(x,y)\ge 0\).
+    eta: Arc<dyn Fn(f64, f64) -> f64 + Send + Sync>,
 }
 
 impl Data {
@@ -77,6 +82,7 @@ impl Data {
         ks: f64,
         load: [f64; 4],
         q: f64,
+        eta: impl Fn(f64, f64) -> f64 + Send + Sync + 'static,
     ) -> ProjectResult<Self> {
         if !flexural.is_finite() || flexural <= 0.0 || !(-1.0 < nu && nu < 0.5) {
             return Err(ProjectError::InvalidArgs(
@@ -98,6 +104,7 @@ impl Data {
                 "load value q must be finite".into(),
             ));
         }
+        check_eta(&eta, &grid)?;
         let pillow = Patch::aligned(&grid, pillow[0], pillow[1], pillow[2], pillow[3])?;
         let load = Patch::aligned(&grid, load[0], load[1], load[2], load[3])?;
         Ok(Self {
@@ -109,6 +116,7 @@ impl Data {
             ks,
             load,
             q,
+            eta: Arc::new(eta),
         })
     }
 
@@ -124,6 +132,7 @@ impl Data {
             10.0,
             [0.2, 0.5, 0.5, 0.75],
             1.0,
+            |_, _| 0.0,
         )
     }
 
@@ -167,6 +176,11 @@ impl Data {
         self.q
     }
 
+    /// Bending viscosity \(\eta(x,y)\) at a point of the plate.
+    pub fn eta(&self, x: f64, y: f64) -> f64 {
+        (self.eta)(x, y)
+    }
+
     /// Check if the rectangle (i, j) is on the pillow patch.
     pub fn on_pillow(&self, i: usize, j: usize) -> ProjectResult<bool> {
         element_inside(&self.grid, self.pillow, i, j)
@@ -181,7 +195,9 @@ impl Data {
     ///
     /// Lengths are divided by \(L_0\), stiffness by \(D_0\), density by \(m_0\).
     /// The load scale is \(D_0 W_0/L_0^4\), the pillow scale is \(D_0/L_0^4\).
-    /// Poisson's ratio is left unchanged.
+    /// Viscosity has the dimension of time, so
+    /// \(\eta'(x',y')=\eta(L_0 x',L_0 y')/T_0\) with
+    /// \(T_0=L_0^2\sqrt{m_0/D_0}\). Poisson's ratio is left unchanged.
     pub fn scale(&self, l0: f64, d0: f64, m0: f64, w0: f64) -> ProjectResult<Self> {
         if ![l0, d0, m0, w0]
             .iter()
@@ -197,6 +213,8 @@ impl Data {
         let length4 = l0.powi(4);
         let q0 = d0 * w0 / length4;
         let k0 = d0 / length4;
+        let t0 = l0 * l0 * (m0 / d0).sqrt();
+        let previous_eta = Arc::clone(&self.eta);
         Self::new(
             grid,
             self.flexural / d0,
@@ -206,6 +224,7 @@ impl Data {
             self.ks / k0,
             divide_patch(self.load, l0),
             self.q / q0,
+            move |x, y| previous_eta(x * l0, y * l0) / t0,
         )
     }
 }
@@ -223,6 +242,37 @@ fn divide_patch(patch: Patch, scale: f64) -> [f64; 4] {
         patch.y0 / scale,
         patch.y1 / scale,
     ]
+}
+
+impl fmt::Debug for Data {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Data")
+            .field("grid", &self.grid)
+            .field("flexural", &self.flexural)
+            .field("nu", &self.nu)
+            .field("density", &self.density)
+            .field("pillow", &self.pillow)
+            .field("ks", &self.ks)
+            .field("load", &self.load)
+            .field("q", &self.q)
+            .field("eta", &"function")
+            .finish()
+    }
+}
+
+/// Reject a viscosity that is negative or non-finite at a grid node.
+fn check_eta(eta: &impl Fn(f64, f64) -> f64, grid: &Grid) -> ProjectResult<()> {
+    for (i, j) in grid.nodes() {
+        let (x, y) = (grid.x_lines()[i], grid.y_lines()[j]);
+        let value = eta(x, y);
+        if !value.is_finite() || value < 0.0 {
+            return Err(ProjectError::InvalidArgs(format!(
+                "viscosity must be finite and non-negative at node ({i}, {j}) = ({x}, {y})"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Check if a value is on any of the lines.
@@ -278,6 +328,7 @@ mod tests {
             10.0,
             [0.2, 0.5, 0.5, 0.75],
             1.0,
+            |_, _| 0.0,
         );
         assert!(broken.is_err());
     }
@@ -294,6 +345,7 @@ mod tests {
             8.0,
             [0.0, 2.0, 0.0, 0.5],
             1.0,
+            |x, _| 0.02 * (1.0 + x),
         )
         .unwrap();
         let scaled = data.scale(2.0, 4.0, 3.0, 1.0).unwrap();
@@ -306,5 +358,25 @@ mod tests {
         assert_eq!(scaled.ks(), 32.0);
         assert_eq!(scaled.pillow().x1(), 1.0);
         assert_eq!(scaled.load().y1(), 0.25);
+        let t0 = 4.0 * (0.75_f64).sqrt();
+        assert_eq!(scaled.eta(0.0, 0.0), 0.02 / t0);
+        assert_eq!(scaled.eta(1.0, 0.0), 0.06 / t0);
+    }
+
+    #[test]
+    fn negative_viscosity_is_rejected() {
+        let grid = Grid::new(&[0.0, 1.0], &[0.0, 1.0]).unwrap();
+        let broken = Data::new(
+            grid,
+            1.0,
+            0.3,
+            1.0,
+            [0.0, 1.0, 0.0, 1.0],
+            0.0,
+            [0.0, 1.0, 0.0, 1.0],
+            0.0,
+            |_, _| -0.02,
+        );
+        assert!(broken.is_err());
     }
 }
