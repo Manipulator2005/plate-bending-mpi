@@ -9,6 +9,7 @@ pub mod data;
 pub mod errors;
 pub mod grid;
 pub mod io;
+pub mod mpi;
 pub mod solver;
 
 use cli::Config;
