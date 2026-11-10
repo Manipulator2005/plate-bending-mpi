@@ -6,11 +6,20 @@
 //! передаёт пустой срез.
 
 use crate::mpi::Context;
+use mpi::collective::SystemOperation;
 use mpi::ffi;
+use mpi::traits::*;
+use std::ffi::CString;
+use std::os::unix::ffi::OsStrExt;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
 
 /// Номера коллективных операций для [`Context::agree`].
+const OP_OPEN: i32 = 0;
 const OP_WRITE: i32 = 1;
 const OP_READ: i32 = 2;
+const OP_SET_SIZE: i32 = 3;
+const OP_GET_SIZE: i32 = 4;
 /// Проверка числа переданных байт. Прибавляется к номеру записи или чтения.
 const OP_COUNT: i32 = 10;
 
@@ -34,6 +43,7 @@ impl Drop for FileOwner<'_> {
     }
 }
 
+/// Открытый коллективный файл. Его даёт только [`with_file`].
 pub struct FileSession<'ctx> {
     ctx: &'ctx Context,
     raw: ffi::MPI_File,
@@ -109,6 +119,50 @@ impl FileSession<'_> {
                 .check(ffi::MPI_Get_count(status, ffi::RSMPI_UINT8_T, &mut actual));
         }
         self.ctx.agree(operation + OP_COUNT, actual == len as i32);
+    }
+
+    /// Задать общий размер файла. Все процессы передают одно и то же число.
+    pub fn set_size(&mut self, size: u64) {
+        self.ctx.assert_thread();
+        let size = fit_offset(size);
+        let mut lo = 0u64;
+        let mut hi = 0u64;
+        self.ctx
+            .world
+            .all_reduce_into(&size.unwrap_or(u64::MAX), &mut lo, SystemOperation::min());
+        self.ctx
+            .world
+            .all_reduce_into(&size.unwrap_or(0), &mut hi, SystemOperation::max());
+        self.ctx.agree(
+            OP_SET_SIZE,
+            self.mode == FileMode::Write && size.is_some() && lo == hi,
+        );
+        unsafe {
+            self.ctx.check(ffi::MPI_File_set_size(
+                self.raw,
+                size.unwrap() as ffi::MPI_Offset,
+            ));
+        }
+    }
+
+    /// Размер файла в байтах. Все процессы получают одно значение.
+    pub fn size(&self) -> u64 {
+        self.ctx.assert_thread();
+        let mut size = 0;
+        unsafe {
+            self.ctx.check(ffi::MPI_File_get_size(self.raw, &mut size));
+        }
+        let size = size as u64;
+        let mut lo = 0u64;
+        let mut hi = 0u64;
+        self.ctx
+            .world
+            .all_reduce_into(&size, &mut lo, SystemOperation::min());
+        self.ctx
+            .world
+            .all_reduce_into(&size, &mut hi, SystemOperation::max());
+        self.ctx.agree(OP_GET_SIZE, lo == hi);
+        size
     }
 }
 
