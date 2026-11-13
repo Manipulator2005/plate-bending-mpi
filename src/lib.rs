@@ -1,3 +1,17 @@
+//! Static bending of a hinged plate.
+//!
+//! The program reads a problem, assembles stiffness and load, solves the
+//! reduced system and writes the deflection, moments and reactions.
+//!
+//! - [`grid`] — tensor grid of rectangles;
+//! - [`data`] — material, pillow and loaded patch;
+//! - [`BfsAndGeometry`] — Bogner–Fox–Schmit basis and bending stiffness;
+//! - [`ElementalFormsOfLoadAndSupport`] — load, pillow, hinge and assembly;
+//! - [`ReductionAndSolution`] — conjugate gradients and moments;
+//! - [`solver`] — one static solve;
+//! - [`io`] — reading the problem and writing the result;
+//! - [`cli`] — command-line arguments.
+
 #[allow(non_snake_case)]
 pub mod BfsAndGeometry;
 #[allow(non_snake_case)]
@@ -16,11 +30,47 @@ use errors::ProjectResult;
 use io::{StageOneResult, load_input, write_stage_one};
 use solver::solve;
 
-/// Run stage one: read the problem, solve it and write the result.
+/// run(config) -> Result<(), ProjectError>
 ///
-/// The input is read from `config.input_path` and made dimensionless.
-/// The result goes to `config.output_path`, or to standard output when there is none.
-/// `config.threads` is passed to the solver.
+/// Read one static problem, solve it and write the stage-one result.
+///
+/// # Arguments
+/// - `config.input_path`: Text problem or a `.pmf` grid.
+/// - `config.output_path`: Text result. `None` writes to standard output.
+/// - `config.threads`: Number of worker threads passed to the solver.
+///
+/// # Description
+/// The input is converted to dimensionless data. `solve` computes the
+/// hinge displacement, the element-center moments and the reactions.
+/// The same text layout is then written to the selected output.
+///
+/// # Returns
+/// - `()`: The result has been written. An error is returned when the
+///   input cannot be read or the solve fails.
+///
+/// # Example
+/// ```
+/// use plate_bending::cli::Config;
+/// use plate_bending::run;
+///
+/// let dir = std::env::temp_dir().join("plate-bending-doc-run");
+/// std::fs::create_dir_all(&dir).unwrap();
+/// let input_path = dir.join("input.txt");
+/// let output_path = dir.join("result.txt");
+/// std::fs::write(
+///     &input_path,
+///     "x 0 1\ny 0 1\nD 1\nnu 0.3\npillow 0 1 0 1\nks 0\nload 0 1 0 1\nq 1\n",
+/// )
+/// .unwrap();
+/// run(&Config {
+///     input_path,
+///     output_path: Some(output_path.clone()),
+///     threads: 1,
+/// })
+/// .unwrap();
+/// assert!(std::fs::read_to_string(&output_path).unwrap().contains("x 0 1"));
+/// std::fs::remove_dir_all(&dir).unwrap();
+/// ```
 pub fn run(config: &Config) -> ProjectResult<()> {
     let input = load_input(&config.input_path)?;
     let solution = solve(&input.data, config.threads)?;

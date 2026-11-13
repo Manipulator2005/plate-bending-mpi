@@ -1,130 +1,130 @@
-# Элементные формы нагрузки и опоры, граничные условия, сборка и реакции
+# Element forms of the load and the support, boundary conditions, assembly and reactions
 
-**Автор:** Пименова Ксения Олеговна
+**Author:** Pimenova Ksenia Olegovna
 
-**Модули:** `src/ElementalFormsOfLoadAndSupport/`: `bc.rs`, `load.rs`, `support.rs`, `operator.rs`, `parallel.rs`, `free.rs`, `reactions.rs`.
+**Modules:** `src/ElementalFormsOfLoadAndSupport/`: `bc.rs`, `load.rs`, `support.rs`, `operator.rs`, `parallel.rs`, `free.rs`, `reactions.rs`.
 
-| Модуль | Назначение |
+| Module | Role |
 |---|---|
-| `bc.rs` | маска шарнирного опирания: какие номера закреплены и какие свободны |
-| `load.rs` | правая часть от распределённой нагрузки |
-| `support.rs` | упругая подушка |
-| `operator.rs` | полная жёсткость: изгиб плюс подушка |
-| `parallel.rs` | параллельная сборка без гонок |
-| `free.rs` | укороченная система на свободных номерах для решателя |
-| `reactions.rs` | реакции опор и баланс сил |
+| `bc.rs` | hinge mask: which numbers are fixed and which are free |
+| `load.rs` | right-hand side of a distributed load |
+| `support.rs` | elastic pillow |
+| `operator.rs` | full stiffness: bending plus the pillow |
+| `parallel.rs` | parallel assembly without races |
+| `free.rs` | reduced system on the free numbers, for the solver |
+| `reactions.rs` | support reactions and the force balance |
 
-## 1. Граничные условия (`bc.rs`)
+## 1. Boundary conditions (`bc.rs`)
 
-Компоненты узла хранятся подряд:
+Node components are stored in order:
 
-| Сдвиг | 0 | 1 | 2 | 3 |
+| Offset | 0 | 1 | 2 | 3 |
 |---|---|---|---|---|
-| Компонента | \(w\) | \(w_x\) | \(w_y\) | \(w_{xy}\) |
+| Component | \(w\) | \(w_x\) | \(w_y\) | \(w_{xy}\) |
 
-Шарнирное опирание закрепляет компоненты так:
+The hinge fixes components as follows:
 
-| Где | Закреплены | Свободны |
+| Where | Fixed | Free |
 |---|---|---|
-| левый и правый край | \(w\), \(w_y\) | \(w_x\), \(w_{xy}\) |
-| нижний и верхний край | \(w\), \(w_x\) | \(w_y\), \(w_{xy}\) |
-| угол | \(w\), \(w_x\), \(w_y\) | \(w_{xy}\) |
-| внутри пластины | — | все четыре |
+| left and right edges | \(w\), \(w_y\) | \(w_x\), \(w_{xy}\) |
+| bottom and top edges | \(w\), \(w_x\) | \(w_y\), \(w_{xy}\) |
+| corner | \(w\), \(w_x\), \(w_y\) | \(w_{xy}\) |
+| interior | — | all four |
 
-\(w_{xy}\) не закрепляется нигде. На первой сетке получается 64 свободных и 36 закреплённых номеров.
+\(w_{xy}\) is never fixed. On the first grid this gives 64 free numbers and 36 fixed ones.
 
-**Функции и структуры**
+**Functions and types**
 
-- `hinge_mask` даёт нулевые предписанные значения.
-- `hinge_mask_with_trace` принимает функцию `trace(x, y) -> [w, w_x, w_y, w_xy]` и заполняет `dc` только для реально закрепляемых компонент.
-- `BoundaryMask` хранит списки `free` и `fixed`, значения `dc` и обратные отображения `free_index` и `fixed_index` (через `Place::Absent` и `Place::At`).
-- Методы `is_free`, `is_fixed`, `free_position`, `fixed_position`, `expand` и `restrict` раскладывают короткий вектор свободных неизвестных в полный и обратно.
+- `hinge_mask` sets every prescribed value to zero.
+- `hinge_mask_with_trace` takes `trace(x, y) -> [w, w_x, w_y, w_xy]` and fills `dc` only for the components that are actually fixed.
+- `BoundaryMask` stores the lists `free` and `fixed`, the values `dc`, and the inverse maps `free_index` and `fixed_index` (`Place::Absent` and `Place::At`).
+- `is_free`, `is_fixed`, `free_position`, `fixed_position`, `expand` and `restrict` expand a short vector of free unknowns into the full vector and back.
 
-## 2. Правая часть от нагрузки (`load.rs`)
+## 2. Load right-hand side (`load.rs`)
 
-`assemble_load(grid, patch, q, f)` прибавляет к `f` вклад распределённой нагрузки \(q(x, y)\) на прямоугольной площадке `patch`. Используется та же квадратура \(4 \times 4\), что и для жёсткости:
+`assemble_load(grid, patch, q, f)` adds into `f` the contribution of a distributed load \(q(x, y)\) on the rectangular patch `patch`. It uses the same \(4 \times 4\) quadrature as the stiffness:
 
 \[
 f_r \leftarrow f_r + \sum_{a,b} \omega_a\, \omega_b\, h_x\, h_y\, q(x_a, y_b)\, N_r(\xi_a, \eta_b).
 \]
 
-Сборка идёт по элементам, попавшим внутрь площадки, параллельно через `parallel_accumulate`.
+Assembly walks the elements inside the patch, in parallel through `parallel_accumulate`.
 
-**Пример.** Для одного нагруженного прямоугольника \(i = 1\), \(j = 2\) с \(h_x = 0.3\), \(h_y = 0.25\), \(q = 1\) шестнадцать локальных компонент совпадают с таблицей, а сумма четырёх прогибных компонент равна площади \(0.075\).
+**Example.** One loaded rectangle \(i = 1\), \(j = 2\) with \(h_x = 0.3\), \(h_y = 0.25\), \(q = 1\) produces the sixteen tabulated local components, and the sum of the four deflection components equals the area \(0.075\).
 
-## 3. Подушка (`support.rs`)
+## 3. Pillow (`support.rs`)
 
-Подушка добавляет к матрице жёсткости слагаемое \(\displaystyle\int k_s\, N_r N_s\, d\Omega\) и не затрагивает производные.
+The pillow adds the term \(\displaystyle\int k_s\, N_r N_s\, d\Omega\) to the stiffness matrix and does not use derivatives.
 
-- `support_action` в каждой точке Гаусса собирает прогиб \(w = \sum_s u_s N_s\) и прибавляет к локальным компонентам \(\omega\, h_x h_y\, k_s\, w\, N_r\).
-- `support_diagonal` прибавляет \(\omega\, h_x h_y\, k_s\, N_r^2\).
+- `support_action` builds the deflection \(w = \sum_s u_s N_s\) at each Gauss point and adds \(\omega\, h_x h_y\, k_s\, w\, N_r\) to the local components.
+- `support_diagonal` adds \(\omega\, h_x h_y\, k_s\, N_r^2\).
 
-**Свойства**
+**Properties**
 
-- На плоском подъёме \(w = 1\) действие подушки равно \(k_s\), умноженному на вектор силы от \(q = 1\) на той же площадке.
-- Диагональ строго положительна на подушке и равна нулю вне неё.
-- При \(k_s = 0\) подушка не меняет результат (тождественная операция).
+- On a flat lift \(w = 1\) the pillow action equals \(k_s\) times the force vector of \(q = 1\) on the same patch.
+- The diagonal is strictly positive on the pillow and zero outside it.
+- With \(k_s = 0\) the pillow does not change the result.
 
-## 4. Полная жёсткость (`operator.rs`)
+## 4. Full stiffness (`operator.rs`)
 
-- `apply_k` обнуляет выходной вектор, вызывает `bending_action` (модуль Ватузовой), затем `support_action`.
-- `apply_k_diagonal` аналогично складывает диагонали изгиба и подушки.
+- `apply_k` clears the output vector, calls `bending_action`, then `support_action`.
+- `apply_k_diagonal` adds the bending and pillow diagonals in the same way.
 
-Обе функции проверяют длины векторов и возвращают ошибку при несовпадении.
+Both functions check vector lengths and return an error on a mismatch.
 
-## 5. Параллельная сборка (`parallel.rs`)
+## 5. Parallel assembly (`parallel.rs`)
 
 `parallel_accumulate(elements, n_dofs, accumulate)`:
 
-1. список элементов режется на куски через Rayon;
-2. каждый кусок пишет в свой локальный буфер длины `n_dofs`;
-3. буферы складываются почленно.
+1. Rayon splits the element list into chunks;
+2. each chunk writes into its own local buffer of length `n_dofs`;
+3. the buffers are summed entry by entry.
 
-Так исключается гонка при записи в общий вектор. Один поток и несколько потоков дают относительное отличие не более \(10^{-7}\).
+This removes the race on a shared vector. One thread and several threads differ by at most \(10^{-7}\) relatively.
 
-Функция используется в `assemble_load`, `support_action` и `support_diagonal`.
+The function is used by `assemble_load`, `support_action` and `support_diagonal`.
 
-## 6. Укороченная система (`free.rs`)
+## 6. Reduced system (`free.rs`)
 
-Модуль даёт решателю (модуль Александрова) три операции.
+The module gives the solver three operations.
 
-| Функция | Что делает |
+| Function | What it does |
 |---|---|
-| `apply_free` | применяет \(K_{ff}\) к короткому вектору: раскладывает его в полный (свободные берутся из `x_short`, закреплённые равны нулю), вызывает `apply_k` и забирает только свободные компоненты |
-| `reduced_rhs` | собирает \(f_f - K_{fc}\, d_c\): строит полный вектор с нулями на свободных и `dc` на закреплённых, считает \(K u_{\text{full}}\), вычитает из \(f_{\text{full}}\) и оставляет свободные компоненты |
-| `free_diagonal` | вырезает из полной диагонали кусок на свободных номерах, все значения положительны |
+| `apply_free` | applies \(K_{ff}\) to a short vector: expands it to the full vector (free values come from `x_short`, fixed values are zero), calls `apply_k` and keeps only the free components |
+| `reduced_rhs` | assembles \(f_f - K_{fc}\, d_c\): builds a full vector with zeros on free numbers and `dc` on fixed ones, computes \(K u_{\text{full}}\), subtracts it from \(f_{\text{full}}\) and keeps the free components |
+| `free_diagonal` | copies the free part of the full diagonal; every value is positive |
 
-На закреплённых номерах в `apply_free` берутся нули, а не `dc`, чтобы не вычитать \(K_{fc}\, d_c\) дважды. При \(d_c = 0\) результат `reduced_rhs` совпадает с \(f\) на свободных номерах.
+On fixed numbers `apply_free` uses zeros, not `dc`, so \(K_{fc}\, d_c\) is not subtracted twice. With \(d_c = 0\), `reduced_rhs` matches \(f\) on the free numbers.
 
-## 7. Реакции и баланс (`reactions.rs`)
+## 7. Reactions and balance (`reactions.rs`)
 
-`reactions` возвращает \(r = K d - f\) по полному вектору. На свободных номерах \(r\) мала (это невязка решателя), на закреплённых — реакции опор.
+`reactions` returns \(r = K d - f\) for the full vector. On free numbers \(r\) is small (the solver residual). On fixed numbers it is the support reaction.
 
-| Функция | Что считает |
+| Function | What it computes |
 |---|---|
-| `total_lateral_force` | сумму только \(w\)-компонент (позиции 0, 4, 8, …) |
-| `pillow_integral` | \(\displaystyle\int k_s\, w\, d\Omega\) той же квадратурой, что и матрица подушки |
+| `total_lateral_force` | the sum of the \(w\) components only (positions 0, 4, 8, …) |
+| `pillow_integral` | \(\displaystyle\int k_s\, w\, d\Omega\) with the same quadrature as the pillow matrix |
 | `load_integral` | \(\displaystyle\int q\, d\Omega\) |
 | `balance_residual` | \(\displaystyle\sum r_w - \Bigl(\int k_s\, w\, d\Omega - \int q\, d\Omega\Bigr)\) |
 
-На точном решении баланс выполняется.
+The balance holds on an exact solution.
 
-**Проверено**
+**Checked**
 
-- при \(d = 0\) сумма \(w\)-компонент реакции равна \(-\displaystyle\int q\, d\Omega\);
-- при плоском подъёме \(w = 1\) она равна \(k_s \cdot S_{\text{подушки}} - \displaystyle\int q\, d\Omega\), где \(S_{\text{подушки}}\) — площадь подушки;
-- для произвольных \(d\) баланс выполняется с точностью \(10^{-12}\).
+- for \(d = 0\) the sum of the \(w\) components of the reaction equals \(-\displaystyle\int q\, d\Omega\);
+- for a flat lift \(w = 1\) it equals \(k_s \cdot S_{\text{pillow}} - \displaystyle\int q\, d\Omega\), where \(S_{\text{pillow}}\) is the pillow area;
+- for arbitrary \(d\) the balance holds to \(10^{-12}\).
 
-## 8. Тесты
+## 8. Tests
 
-Все перечисленные модули покрыты тестами:
+Every module above is covered by tests:
 
-- счётчики свободных и закреплённых номеров;
-- отсутствие закреплённых \(w_{xy}\);
-- таблица сил;
-- симметрия операторов изгиба и подушки;
-- линейность `apply_free`;
-- совпадение `reduced_rhs` с ручным вычитанием \(K_{fc}\, d_c\);
-- положительность диагонали;
-- параллельная и последовательная сборка;
-- баланс поперечных сил.
+- counts of free and fixed numbers;
+- no fixed \(w_{xy}\);
+- the force table;
+- symmetry of the bending and pillow operators;
+- linearity of `apply_free`;
+- agreement of `reduced_rhs` with a manual subtraction of \(K_{fc}\, d_c\);
+- a positive diagonal;
+- parallel and sequential assembly;
+- the transverse-force balance.

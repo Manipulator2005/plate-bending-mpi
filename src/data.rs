@@ -1,3 +1,8 @@
+//! Static problem statement.
+//!
+//! The module stores the grid, flexural rigidity, Poisson ratio, density,
+//! pillow and constant-load patch, and checks them on construction.
+
 use crate::errors::ProjectError;
 use crate::errors::ProjectResult;
 use crate::grid::Grid;
@@ -68,6 +73,39 @@ pub struct Data {
 }
 
 impl Data {
+    /// Data::new(grid, flexural, nu, density, pillow, ks, load, q) -> Result<Data, ProjectError>
+    ///
+    /// Checked static problem.
+    ///
+    /// # Arguments
+    /// - `grid`: Tensor grid. Its lines start at zero and increase.
+    /// - `flexural`: Flexural rigidity `D`. Must be positive.
+    /// - `nu`: Poisson ratio. Must lie in `(-1, 1/2)`.
+    /// - `density`: Surface density `rho h`. Must be positive.
+    /// - `pillow`: Edges `x0 x1 y0 y1` of the pillow, on grid lines.
+    /// - `ks`: Pillow coefficient. Must be finite and nonnegative.
+    /// - `load`: Edges of the loaded patch, on grid lines.
+    /// - `q`: Constant pressure. Must be finite.
+    ///
+    /// # Description
+    /// The constructor rejects a material value outside its range and a
+    /// patch that does not lie on the grid. The stored problem is the
+    /// input of the static solve. Density is kept for the later dynamic
+    /// stage and is not used by that solve.
+    ///
+    /// # Returns
+    /// - `Data`: The checked problem.
+    ///
+    /// # Example
+    /// ```
+    /// use plate_bending::data::Data;
+    /// use plate_bending::grid::Grid;
+    ///
+    /// let grid = Grid::new(&[0.0, 1.0], &[0.0, 1.0]).unwrap();
+    /// let data = Data::new(grid, 1.0, 0.3, 1.0, [0.0, 1.0, 0.0, 1.0], 0.0, [0.0, 1.0, 0.0, 1.0], 1.0)
+    ///     .unwrap();
+    /// assert_eq!(data.q(), 1.0);
+    /// ```
     pub fn new(
         grid: Grid,
         flexural: f64,

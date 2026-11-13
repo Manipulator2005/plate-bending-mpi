@@ -1,3 +1,8 @@
+//! Solver vector operations and splitting a range across threads.
+//!
+//! The module divides work between threads and computes a dot product,
+//! a norm and `y ← y + a x` without a write race.
+
 use crate::errors::ProjectError;
 use crate::errors::ProjectResult;
 

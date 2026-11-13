@@ -1,3 +1,8 @@
+//! Rectangular tensor grid.
+//!
+//! The module stores increasing `x` and `y` lines and reports element sizes,
+//! the node count and the global numbers of the four degrees of freedom.
+
 use crate::errors::ProjectError;
 use crate::errors::ProjectResult;
 

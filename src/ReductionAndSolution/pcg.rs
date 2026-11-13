@@ -1,3 +1,8 @@
+//! Preconditioned conjugate gradients.
+//!
+//! The module solves a symmetric positive definite system `A x = b`.
+//! The caller supplies the preconditioner and the matrix action.
+
 use crate::errors::ProjectError;
 use crate::errors::ProjectResult;
 use crate::ReductionAndSolution::reduction::{axpy, dot, norm};
@@ -64,16 +69,57 @@ pub fn stop_check(
     Ok(StopStatus::Continue)
 }
 
-/// PCG method for solving linear systems.
+/// pcg_solve(prec, operator, x, b, nthreads) -> Result<PcgInfo, ProjectError>
 ///
-/// Arguments:
-/// `prec` -- preconditioner,
-/// `operator` -- matvec operator
-/// `x` -- mutable reference to x (vector for answer)
-/// `b` -- right-hand side vector
-///  `nthreads` -- number of threads to use
+/// Preconditioned conjugate gradients for a symmetric positive definite system.
 ///
-/// Returns `PcgInfo` with number of iterations and final residual norm.
+/// # Arguments
+/// - `prec`: Preconditioner. It overwrites its second argument with `P^{-1} r`.
+/// - `operator`: Matrix action. It overwrites its second argument with `A x`.
+/// - `x`: Solution vector. The iteration starts from its current contents.
+/// - `b`: Right-hand side. Its length must equal `x.len()`.
+/// - `nthreads`: Number of threads used by the dot products. Must be at least 1.
+///
+/// # Description
+/// The method solves `A x = b` for a symmetric positive definite `A`.
+/// Each iteration computes `alpha = (r^T z) / (p^T A p)`, updates `x` and
+/// the recurrent residual, and builds the next direction. The true residual
+/// `b - A x` is recomputed before the first direction and before a successful
+/// return. The iteration stops when
+/// `||b - A x|| <= 1e-10 + 1e-8 ||b||`.
+/// A non-positive curvature `p^T A p`, a non-finite value, or 10000
+/// iterations without that tolerance is an error.
+///
+/// # Returns
+/// - `iterations`: Number of directions that were accepted.
+/// - `residual`: Norm of the true residual `||b - A x||`.
+///
+/// The solution itself is written into `x`.
+///
+/// # Example
+/// ```
+/// use plate_bending::ReductionAndSolution::pcg::pcg_solve;
+///
+/// let matrix = [[4.0, 1.0], [1.0, 3.0]];
+/// let b = [1.0, 2.0];
+/// let mut x = [0.0, 0.0];
+/// let result = pcg_solve(
+///     &|residual, z| {
+///         z.copy_from_slice(residual);
+///         Ok(())
+///     },
+///     &|x, y| {
+///         y[0] = matrix[0][0] * x[0] + matrix[0][1] * x[1];
+///         y[1] = matrix[1][0] * x[0] + matrix[1][1] * x[1];
+///         Ok(())
+///     },
+///     &mut x,
+///     &b,
+///     1,
+/// )
+/// .unwrap();
+/// assert!(result.residual < 1e-7);
+/// ```
 pub fn pcg_solve(
     prec: &dyn Fn(&[f64], &mut [f64]) -> ProjectResult<()>,
     operator: &dyn Fn(&[f64], &mut [f64]) -> ProjectResult<()>,

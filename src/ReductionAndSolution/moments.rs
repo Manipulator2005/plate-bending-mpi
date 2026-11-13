@@ -1,3 +1,8 @@
+//! Second derivatives and moments of one rectangle.
+//!
+//! The module recovers the curvature of a Bogner–Fox–Schmit field at a
+//! point of an element and turns it into the moments `M_x`, `M_y` and `M_xy`.
+
 use crate::errors::ProjectError;
 use crate::errors::ProjectResult;
 
@@ -103,7 +108,43 @@ impl BFSbasis {
         Ok([wxx, wyy, wxy])
     }
 
-    /// Moments \((M_x, M_y, M_{xy})\) of one rectangle.
+    /// get_moments(d, hx, hy, xi, eta, flexural, nu) -> Result<\[f64; 3\], ProjectError>
+    ///
+    /// Bending moments of one rectangle at a reference point.
+    ///
+    /// # Arguments
+    /// - `d`: Sixteen coefficients of the rectangle.
+    /// - `hx`: Element width. Must be finite and positive.
+    /// - `hy`: Element height. Must be finite and positive.
+    /// - `xi`: Reference coordinate along `x`, from 0 to 1.
+    /// - `eta`: Reference coordinate along `y`, from 0 to 1.
+    /// - `flexural`: Flexural rigidity `D`. Must be positive.
+    /// - `nu`: Poisson ratio. Must lie in `(-1, 1/2)`.
+    ///
+    /// # Description
+    /// The second derivatives of the Bogner–Fox–Schmit field are recovered
+    /// at `(xi, eta)`. The moments then follow the isotropic plate law
+    /// `M_x = -D (w_xx + nu w_yy)`, `M_y = -D (nu w_xx + w_yy)` and
+    /// `M_xy = -D (1 - nu) w_xy`.
+    ///
+    /// # Returns
+    /// - `[f64; 3]`: The triple `(M_x, M_y, M_xy)`.
+    ///
+    /// # Example
+    /// ```
+    /// use plate_bending::ReductionAndSolution::moments::BFSbasis;
+    ///
+    /// let basis = BFSbasis::new();
+    /// let mut d = [0.0; 16];
+    /// d[0] = 1.0;
+    /// d[4] = 1.0;
+    /// d[8] = 1.0;
+    /// d[12] = 1.0;
+    /// let moments = basis
+    ///     .get_moments(&d, 1.0, 1.0, 0.5, 0.5, 1.0, 0.3)
+    ///     .unwrap();
+    /// assert!(moments.iter().all(|value| value.abs() < 1e-10));
+    /// ```
     pub fn get_moments(
         &self,
         d: &[f64],

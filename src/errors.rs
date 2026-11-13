@@ -1,3 +1,8 @@
+//! Errors of the problem statement, of files and of the numerical solution.
+//!
+//! The module gathers parse, size, bounds and iteration failures into one
+//! type, so a run returns a reason instead of panicking.
+
 use std::io;
 pub type ProjectResult<T> = Result<T, ProjectError>;
 

@@ -1,92 +1,89 @@
-//! Граничные условия шарнирного опирания и разделение DOF на группы.
+//! Hinge boundary conditions and the split of degrees of freedom.
 //!
-//! Шарнирный край не даёт пластине оторваться (`w = 0`),
-//! но разрешает поворот вокруг касательной к краю. Момент, мешающий
-//! этому повороту, равен нулю естественным образом и не требует
-//! закрепления дополнительных неизвестных.
+//! A hinged edge keeps the plate from lifting off (`w = 0`) and allows
+//! rotation about the edge tangent. The moment that would resist that
+//! rotation is zero naturally, so no extra unknown is fixed.
 //!
-//! Правило по компонентам (все номера внутри узла — `w, w_x, w_y, w_xy`):
+//! Component rule. Inside a node the order is `w, w_x, w_y, w_xy`:
 //!
-//! | Где узел | Закрепляем | Оставляем свободными |
+//! | Where the node is | Fixed | Left free |
 //! |---|---|---|
-//! | левый или правый край | `w, w_y` | `w_x, w_xy` |
-//! | нижний или верхний край | `w, w_x` | `w_y, w_xy` |
-//! | угол | `w, w_x, w_y` | `w_xy` |
-//! | внутри | — | все четыре |
+//! | left or right edge | `w, w_y` | `w_x, w_xy` |
+//! | bottom or top edge | `w, w_x` | `w_y, w_xy` |
+//! | corner | `w, w_x, w_y` | `w_xy` |
+//! | interior | — | all four |
 //!
-//! `w_xy` не закрепляется нигде, включая углы.
+//! `w_xy` is never fixed, including at corners.
 //!
-//! Модуль предоставляет:
-//! - [`hinge_mask`] — базовый вариант с нулевым граничным следом
-//!   (все `d_c = 0`), используется на всём первом этапе;
-//! - [`hinge_mask_with_trace`] — расширенный вариант с ненулевым
-//!   гладким следом на границе;
-//! - [`BoundaryMask`] — контейнер с номерами и отображениями.
+//! The module provides:
+//! - [`hinge_mask`] — the basic mask with a zero trace (every `d_c` is 0),
+//!   used throughout stage one;
+//! - [`hinge_mask_with_trace`] — a smooth nonzero trace on the boundary;
+//! - [`BoundaryMask`] — the numbers and the index maps.
 
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
 
-/// Положение глобального номера в обратном отображении маски.
+/// Place of a global number in the inverse map of the mask.
 ///
-/// Заменяет пару сентинелов `NOT_FREE`/`NOT_FIXED`: явное перечисление
-/// не даёт перепутать «номер отсутствует» с «номер есть, позиция 0»,
-/// а компилятор заставляет обработать оба случая.
+/// This replaces a pair of sentinels. The enum cannot confuse "absent"
+/// with "present at position 0", and the compiler requires both cases.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
-    /// Номер отсутствует в соответствующем списке.
+    /// The number is not in the corresponding list.
     Absent,
-    /// Номер занимает позицию `usize` в списке.
+    /// The number occupies position `usize` in the list.
     At(usize),
 }
 
-/// Разделение DOF на закреплённые и свободные + значения на границе.
+/// Split of degrees of freedom into fixed and free, plus the boundary values.
 ///
-/// Поля индексов устроены так, чтобы быстро разложить короткий вектор
-/// свободных неизвестных в полный и обратно:
+/// The index fields expand a short vector of free unknowns into the full
+/// vector and back:
 ///
-/// - `free[i]` — глобальный номер `i`-го свободного неизвестного;
-/// - `fixed[i]` — глобальный номер `i`-го закреплённого неизвестного;
-/// - `dc[i]` — предписанное значение на `fixed[i]`;
-/// - `free_index[g]` — позиция глобального номера `g` в `free`
-///   (`Place::At(i)`), если номер свободен, иначе `Place::Absent`;
-/// - `fixed_index[g]` — позиция глобального номера `g` в `fixed`
-///   (`Place::At(i)`), если номер закреплён, иначе `Place::Absent`.
+/// - `free[i]` — global number of the `i`-th free unknown;
+/// - `fixed[i]` — global number of the `i`-th fixed unknown;
+/// - `dc[i]` — prescribed value at `fixed[i]`;
+/// - `free_index[g]` — position of global number `g` in `free`
+///   (`Place::At(i)`) when it is free, otherwise `Place::Absent`;
+/// - `fixed_index[g]` — position of global number `g` in `fixed`
+///   (`Place::At(i)`) when it is fixed, otherwise `Place::Absent`.
 ///
-/// Все номера — с нуля, длина `free_index` и `fixed_index` равна
+/// Numbers start at zero. `free_index` and `fixed_index` both have length
 /// `grid.n_dofs()`.
 #[derive(Debug, Clone)]
 pub struct BoundaryMask {
-    /// Номера свободных неизвестных.
+    /// Numbers of the free unknowns.
     pub free: Vec<usize>,
-    /// Номера закреплённых неизвестных.
+    /// Numbers of the fixed unknowns.
     pub fixed: Vec<usize>,
-    /// Предписанные значения на закреплённых неизвестных.
-    /// В базовом варианте это вектор нулей; в расширенном —
-    /// значения гладкого следа на границе.
+    /// Prescribed values on the fixed unknowns.
+    /// In the basic case this is a zero vector. In the extended case
+    /// it holds the smooth boundary trace.
     pub dc: Vec<f64>,
-    /// Обратное отображение для свободных номеров.
+    /// Inverse map for the free numbers.
     free_index: Vec<Place>,
-    /// Обратное отображение для закреплённых номеров.
+    /// Inverse map for the fixed numbers.
     fixed_index: Vec<Place>,
 }
 
 impl BoundaryMask {
-    /// Свободен ли глобальный номер `g`.
+    /// Whether global number `g` is free.
     ///
-    /// Паникует, если `g >= grid.n_dofs()`. Это защита от опечаток
-    /// в индексах: молча вернуть `false` здесь было бы опасно.
+    /// Panics when `g >= grid.n_dofs()`. A silent `false` would hide an
+    /// index mistake.
     pub fn is_free(&self, g: usize) -> bool {
         assert!(g < self.free_index.len(), "номер {g} вне диапазона");
         matches!(self.free_index[g], Place::At(_))
     }
     
-    /// Закреплён ли глобальный номер `g`.
+    /// Whether global number `g` is fixed.
     pub fn is_fixed(&self, g: usize) -> bool {
         assert!(g < self.fixed_index.len(), "номер {g} вне диапазона");
         matches!(self.fixed_index[g], Place::At(_))
     }
     
-    /// Позиция номера `g` в `free`, если он там есть.
+    /// Position of number `g` in `free`, when it is there.
     pub fn free_position(&self, g: usize) -> Option<usize> {
         assert!(g < self.free_index.len(), "номер {g} вне диапазона");
         match self.free_index[g] {
@@ -95,7 +92,7 @@ impl BoundaryMask {
         }
     }
     
-    /// Позиция номера `g` в `fixed`, если он там есть.
+    /// Position of number `g` in `fixed`, when it is there.
     pub fn fixed_position(&self, g: usize) -> Option<usize> {
         assert!(g < self.fixed_index.len(), "номер {g} вне диапазона");
         match self.fixed_index[g] {
@@ -104,13 +101,12 @@ impl BoundaryMask {
         }
     }
     
-    /// Разложить короткий вектор свободных неизвестных в полный.
+    /// Expand a short vector of free unknowns into the full vector.
     ///
-    /// Свободные номера получают значения из `x_short` в порядке `free`,
-    /// закреплённые — значения из `dc`. Длина результата —
-    /// `self.free_index.len()`.
+    /// Free numbers receive `x_short` in the order of `free`. Fixed numbers
+    /// receive `dc`. The result has length `self.free_index.len()`.
     ///
-    /// Паникует, если `x_short.len() != self.free.len()`.
+    /// Returns an error when `x_short.len()` is not `self.free.len()`.
     pub fn expand(&self, x_short: &[f64]) -> ProjectResult<Vec<f64>> {
         if x_short.len() != self.free.len() {
             return Err(ProjectError::DimensionMismatch(format!(
@@ -129,12 +125,11 @@ impl BoundaryMask {
         Ok(full)
     }
     
-    /// Взять из полного вектора компоненты, отвечающие свободным номерам.
+    /// Take the free components out of a full vector.
     ///
-    /// Порядок — тот же, что в `self.free`. Длина результата —
-    /// `self.free.len()`.
+    /// The order matches `self.free`. The result has length `self.free.len()`.
     ///
-    /// Паникует, если `y_full.len() != self.free_index.len()`.
+    /// Returns an error when `y_full.len()` is not `self.free_index.len()`.
     pub fn restrict(&self, y_full: &[f64]) -> ProjectResult<Vec<f64>> {
         if y_full.len() != self.free_index.len() {
             return Err(ProjectError::DimensionMismatch(format!(
@@ -147,25 +142,46 @@ impl BoundaryMask {
     }
 }
 
-/// Построить базовую маску шарнирного опирания с нулевым граничным следом.
+/// hinge_mask(grid) -> BoundaryMask
 ///
-/// Все закреплённые значения полагаются равными нулю. Это вариант,
-/// который используется на первом этапе.
+/// Hinge mask with a zero trace on the boundary.
+///
+/// # Arguments
+/// - `grid`: Tensor grid whose boundary nodes are classified.
+///
+/// # Description
+/// A vertical side fixes `w` and `w_y`. A horizontal side fixes `w` and
+/// `w_x`. A corner fixes `w`, `w_x` and `w_y`. The twist `w_xy` stays
+/// free everywhere. Every fixed value in this mask is zero. This is the
+/// boundary used by the first-stage solve.
+///
+/// # Returns
+/// - `BoundaryMask`: Global numbers of the free and fixed degrees of
+///   freedom, and a zero trace on the fixed ones.
+///
+/// # Example
+/// ```
+/// use plate_bending::ElementalFormsOfLoadAndSupport::bc::hinge_mask;
+/// use plate_bending::data::Data;
+///
+/// let data = Data::stage_one().unwrap();
+/// let mask = hinge_mask(data.grid());
+/// assert!(!mask.free.is_empty());
+/// assert!(mask.dc.iter().all(|value| *value == 0.0));
+/// ```
 pub fn hinge_mask(grid: &Grid) -> BoundaryMask {
     build_mask(grid, |_, _| [0.0; 4], false)
 }
 
-/// Построить маску шарнирного опирания с ненулевым граничным следом.
+/// Build a hinge mask with a nonzero boundary trace.
 ///
-/// `trace(x, y) -> [w, w_x, w_y, w_xy]` задаёт физические значения
-/// всех четырёх компонент в узле `(x, y)`. Из этой четвёрки берутся
-/// только те компоненты, которые реально закрепляются по правилу
-/// шарнира: узел внутри пластины сохраняет нули, потому что `trace`
-/// там не вызывается.
+/// `trace(x, y) -> [w, w_x, w_y, w_xy]` gives the physical values of all
+/// four components at node `(x, y)`. Only the components that the hinge
+/// actually fixes are taken from that tuple. An interior node keeps zeros
+/// because `trace` is not called there.
 ///
-/// Функция не проверяет согласованность значений между соседними
-/// сторонами — это ответственность вызывающего (обычно `trace` строят
-/// по одному гладкому многочлену, ограниченному на весь контур)
+/// The function does not check that neighbouring edges agree. The caller
+/// owns that, usually by restricting one smooth polynomial to the contour.
 pub fn hinge_mask_with_trace<F>(grid: &Grid, trace: F) -> ProjectResult<BoundaryMask>
 where
     F: Fn(f64, f64) -> [f64; 4],
@@ -191,10 +207,10 @@ where
     Ok(build_mask(grid, trace, true))
 }
 
-/// Общая сборка маски.
+/// Shared assembly of the mask.
 ///
-/// `use_trace` управляет тем, заполнять ли `dc` значениями из `trace`.
-/// В базовом варианте передаётся `false`, и `dc` остаётся нулевым.
+/// `use_trace` chooses whether `dc` is filled from `trace`. The basic
+/// call passes `false`, and `dc` stays zero.
 fn build_mask<F>(grid: &Grid, trace: F, use_trace: bool) -> BoundaryMask
 where
     F: Fn(f64, f64) -> [f64; 4],
@@ -275,13 +291,13 @@ mod tests {
     use super::{hinge_mask, hinge_mask_with_trace};
     use crate::data::Data;
 
-    /// Утилита: номер компоненты узла для глобального DOF.
+    /// Utility: component index of a node for a global degree of freedom.
     /// 0 = w, 1 = w_x, 2 = w_y, 3 = w_xy.
     fn component(g: usize) -> usize {
         g % 4
     }
 
-    /// Базовая маска на первой сетке: 64 свободных, 36 закреплённых.
+    /// Basic mask on the first grid: 64 free numbers and 36 fixed ones.
     #[test]
     fn stage_one_mask_counts_match_guide() {
         let data = Data::stage_one().unwrap();
@@ -303,7 +319,7 @@ mod tests {
         assert_eq!(mask.free.len() + mask.fixed.len(), grid.n_dofs());
     }
 
-    /// Ни один w_xy не закреплён — ни на краю, ни в углу.
+    /// No `w_xy` is fixed, neither on an edge nor at a corner.
     #[test]
     fn no_wxy_is_fixed() {
         let data = Data::stage_one().unwrap();
@@ -319,7 +335,7 @@ mod tests {
         }
     }
 
-    /// Все w-компоненты на границе закреплены.
+    /// Every boundary `w` component is fixed.
     #[test]
     fn all_boundary_w_are_fixed() {
         let data = Data::stage_one().unwrap();
@@ -342,7 +358,7 @@ mod tests {
         }
     }
 
-    /// Внутренний узел: все четыре DOF свободны.
+    /// An interior node: all four degrees of freedom are free.
     #[test]
     fn interior_node_is_fully_free() {
         let data = Data::stage_one().unwrap();
@@ -363,7 +379,7 @@ mod tests {
         }
     }
 
-    /// Угол: закреплены w, w_x, w_y; свободна w_xy.
+    /// A corner: `w`, `w_x` and `w_y` are fixed; `w_xy` is free.
     #[test]
     fn corner_fixes_w_wx_wy_only() {
         let data = Data::stage_one().unwrap();
@@ -389,7 +405,7 @@ mod tests {
         }
     }
 
-    /// Левый/правый край без углов: закреплены w, w_y; свободны w_x, w_xy.
+    /// A left or right edge, away from corners: `w` and `w_y` are fixed; `w_x` and `w_xy` are free.
     #[test]
     fn vertical_edges_fix_w_and_wy() {
         let data = Data::stage_one().unwrap();
@@ -408,7 +424,7 @@ mod tests {
         }
     }
 
-    /// Нижний/верхний край без углов: закреплены w, w_x; свободны w_y, w_xy.
+    /// A bottom or top edge, away from corners: `w` and `w_x` are fixed; `w_y` and `w_xy` are free.
     #[test]
     fn horizontal_edges_fix_w_and_wx() {
         let data = Data::stage_one().unwrap();
@@ -427,8 +443,8 @@ mod tests {
         }
     }
 
-    /// Обратные отображения `free_index` и `fixed_index` согласованы
-    /// с массивами `free` и `fixed`.
+    /// The inverse maps `free_index` and `fixed_index` agree with the
+    /// arrays `free` and `fixed`.
     #[test]
     fn index_maps_are_consistent() {
         let data = Data::stage_one().unwrap();
@@ -444,7 +460,7 @@ mod tests {
         }
     }
 
-    /// Разложение короткого в полный и обратное сужение — тождественны.
+    /// Expanding a short vector and restricting it back is the identity.
     #[test]
     fn expand_then_restrict_is_identity() {
         let data = Data::stage_one().unwrap();
@@ -462,11 +478,10 @@ mod tests {
         }
     }
 
-    /// Расширенный вариант: ненулевой гладкий след на границе.
+    /// Extended case: a nonzero smooth trace on the boundary.
     ///
-    /// Зададим `trace` по многочлену `w = x² + y²`. Компоненты:
-    /// `w_x = 2x`, `w_y = 2y`, `w_xy = 0`. Проверим, что dc заполнен
-    /// правильно на четырёх разных узлах-представителях.
+    /// `trace` comes from `w = x² + y²`, so `w_x = 2x`, `w_y = 2y` and
+    /// `w_xy = 0`. The test checks `dc` at four representative nodes.
     #[test]
     fn trace_puts_expected_values_on_boundary() {
         let data = Data::stage_one().unwrap();
@@ -506,7 +521,7 @@ mod tests {
         assert!((mask.dc[dc_wy] - 1.0).abs() < 1e-14);
     }
 
-    /// Неверный след (NaN в одной из компонент) отвергается.
+    /// A trace with a NaN component is rejected.
     #[test]
     fn non_finite_trace_is_rejected() {
         let data = Data::stage_one().unwrap();

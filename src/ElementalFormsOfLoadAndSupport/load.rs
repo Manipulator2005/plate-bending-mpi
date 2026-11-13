@@ -1,23 +1,21 @@
-//! Сборка правой части от распределённой поперечной нагрузки.
+//! Assembly of the right-hand side from a distributed transverse pressure.
 //!
-//! Реализуетвклад прямоугольника площадки `e` в компоненту `r` 
-//! глобального вектора силы равен `f_r += ∫_e q(x, y) · N_r(x, y) dΩ`.
-//! Интеграл заменяется суммой по 16 точкам квадратуры Гаусса × Лежандра.
+//! The contribution of a patch rectangle `e` to component `r` of the global
+//! force is `f_r += ∫_e q(x, y) N_r(x, y) dΩ`. The integral is a sum over
+//! the 16 Gauss–Legendre points.
 //!
-//! Функция прибавляет к вектору `f`. Перед первым вызовом `f` должен
-//! быть обнулён вызывающим. Это нужно, чтобы несколько площадок (или
-//! несколько источников вкладов вообще) можно было сложить в один вектор.
+//! The function adds into `f`. The caller zeroes `f` before the first call,
+//! so several patches can be accumulated in one vector.
 use crate::BfsAndGeometry::bfs::{N_GAUSS, GAUSS_POINTS, GAUSS_WEIGHTS, basis_at};
 use crate::data::{element_inside, Patch};
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
 use crate::ElementalFormsOfLoadAndSupport::parallel::parallel_accumulate;
 
-/// Прибавить вклад прямоугольника `(i, j)` в локальный буфер `target`.
+/// Add the contribution of rectangle `(i, j)` into the local buffer `target`.
 ///
-/// Все индексы считаются валидными — вызывающий гарантирует
-/// `i < n_x`, `j < n_y`. Функция используется и в последовательном,
-/// и в параллельном режиме.
+/// The caller guarantees `i < n_x` and `j < n_y`. The function is used
+/// both sequentially and in parallel.
 fn accumulate_element_load<F: Fn(f64, f64) -> f64>(
     grid: &Grid,
     q: &F,
@@ -52,21 +50,37 @@ fn accumulate_element_load<F: Fn(f64, f64) -> f64>(
     Ok(())
 }
 
-/// Прибавить к `f` вклад распределённой нагрузки `q(x, y)` на площадке.
+/// assemble_load(grid, patch, q, f) -> Result<(), ProjectError>
 ///
-/// Параметры:
-/// - `grid` — сетка; она задаёт границы прямоугольников и их размеры;
-/// - `patch` — прямоугольная площадка, целиком покрытая элементами;
-///   предполагается, что её края лежат на линиях сетки;
-/// - `q` — функция нагрузки: по координате точки выдаёт значение `q`
-///   в этой точке. Для постоянной нагрузки передавайте `|_, _| q0`;
-///   для синусоидальной — замыкание с явной формулой;
-/// - `f` — глобальный вектор правой части длины `grid.n_dofs()`.
+/// Add the consistent load of a transverse pressure to `f`.
 ///
-/// Функция прибавляет к `f`, а не перезаписывает. Вектор `f` должен
-/// быть обнулён вызывающим перед первым вызовом.
+/// # Arguments
+/// - `grid`: Tensor grid. Its lines bound the rectangles.
+/// - `patch`: Load rectangle. Its edges lie on grid lines.
+/// - `q`: Pressure at a point `(x, y)`. A constant pressure is `|_, _| q0`.
+/// - `f`: Global load vector of length `grid.n_dofs()`.
 ///
-/// Возвращает ошибку, если `f.len()` не совпадает с `grid.n_dofs()`.
+/// # Description
+/// Only rectangles inside `patch` are visited. On each of them `q` is
+/// sampled at the Gauss points and tested against the basis. The result
+/// is added to `f`. The caller zeroes `f` before the first call. The
+/// four components of a node stay in the order `w`, `w_x`, `w_y`, `w_xy`.
+///
+/// # Returns
+/// - `()`: `f` has received the load. An error is returned when
+///   `f.len()` is not `grid.n_dofs()`.
+///
+/// # Example
+/// ```
+/// use plate_bending::ElementalFormsOfLoadAndSupport::load::assemble_load;
+/// use plate_bending::data::Data;
+///
+/// let data = Data::stage_one().unwrap();
+/// let q = data.q();
+/// let mut f = vec![0.0; data.grid().n_dofs()];
+/// assemble_load(data.grid(), data.load(), move |_, _| q, &mut f).unwrap();
+/// assert!(f.iter().any(|value| *value != 0.0));
+/// ```
 pub fn assemble_load<F: Fn(f64, f64) -> f64 + Sync>(
     grid: &Grid,
     patch: Patch,
@@ -111,10 +125,9 @@ mod tests {
     use super::assemble_load;
     use crate::data::Data;
 
-    /// Проверка: единственный нагруженный прямоугольник
-    /// `(i=1, j=2)` с `hx = 0.3`, `hy = 0.25`, `q = 1` даёт 16 компонент
-    /// с указанными значениями. Также сумма четырёх прогибных компонент
-    /// должна равняться площади прямоугольника — 0.075.
+    /// The only loaded rectangle `(i=1, j=2)`, with `hx = 0.3`, `hy = 0.25`
+    /// and `q = 1`, produces the listed 16 components. The sum of the four
+    /// deflection components equals the rectangle area, 0.075.
     #[test]
     fn single_loaded_rectangle_matches_guide() {
         let data = Data::stage_one().expect("данные первого опыта");
@@ -163,7 +176,7 @@ mod tests {
         }
     }
 
-    /// Обратный случай: нулевая нагрузка q ≡ 0 не должна ничего менять.
+    /// A zero load `q ≡ 0` changes nothing.
     #[test]
     fn zero_load_leaves_vector_untouched() {
         let data = Data::stage_one().expect("данные первого опыта");
@@ -175,8 +188,8 @@ mod tests {
         assert!(f.iter().all(|v| *v == 0.0));
     }
 
-    /// Сумма всех прогибных компонент равняется интегралу q по пластине.
-    /// Для первого опыта это площадь единственной нагруженной площадки.
+    /// The sum of every deflection component equals the integral of `q`.
+    /// In the first experiment that is the area of the single loaded patch.
     #[test]
     fn sum_of_w_components_is_total_load() {
         let data = Data::stage_one().expect("данные первого опыта");
@@ -195,8 +208,8 @@ mod tests {
         );
     }
 
-    /// Функция прибавляет, а не перезаписывает: два вызова на одной
-    /// площадке удваивают вклад.
+    /// The function adds rather than overwrites: two calls on one patch
+    /// double the contribution.
     #[test]
     fn repeated_call_accumulates() {
         let data = Data::stage_one().expect("данные первого опыта");
@@ -219,7 +232,7 @@ mod tests {
         }
     }
 
-    /// Вектор неверной длины отвергается.
+    /// A vector of the wrong length is rejected.
     #[test]
     fn wrong_vector_length_is_rejected() {
         let data = Data::stage_one().expect("данные первого опыта");

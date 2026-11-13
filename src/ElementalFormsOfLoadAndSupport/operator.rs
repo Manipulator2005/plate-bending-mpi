@@ -1,12 +1,11 @@
-//! Полная жёсткость `K = K_bending + K_pillow`: действие и диагональ.
+//! Full stiffness `K = K_bending + K_pillow`: action and diagonal.
 //!
-//! Объединяет вклад изгиба (`crate::BfsAndGeometry::bending`) и подушки
-//! (`crate::ElementalFormsOfLoadAndSupport::support`) в одну операцию `apply_k`. Также собирает
-//! полную диагональ для предобусловливателя.
+//! Combines bending (`crate::BfsAndGeometry::bending`) and the pillow
+//! (`crate::ElementalFormsOfLoadAndSupport::support`) in one operation `apply_k`.
+//! It also assembles the full diagonal for the preconditioner.
 //!
-//! `bending_action` и `support_action` только прибавляют к своему 
-//! вектору; `apply_k` и `apply_k_diagonal` сами обнуляют выходной 
-//! вектор перед сборкой.
+//! `bending_action` and `support_action` only add into their vectors.
+//! `apply_k` and `apply_k_diagonal` clear the output vector before assembly.
 
 use crate::BfsAndGeometry::bending::{bending_action, bending_diagonal};
 use crate::data::Patch;
@@ -14,18 +13,52 @@ use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
 use crate::ElementalFormsOfLoadAndSupport::support::{support_action, support_diagonal};
 
-/// Применить полную жёсткость `K = K_bending + K_pillow` к вектору `u`.
+/// apply_k(grid, d, nu, ks, pillow, u, v, nthreads) -> Result<(), ProjectError>
 ///
-/// Параметры:
-/// - `grid` — сетка;
-/// - `d` — изгибная жёсткость материала;
-/// - `nu` — коэффициент Пуассона;
-/// - `ks` — коэффициент подушки; при `ks = 0` подушка не участвует;
-/// - `pillow` — площадка подушки;
-/// - `u` — входной вектор длины `grid.n_dofs()`;
-/// - `v` — выходной вектор той же длины; перезаписывается.
+/// Apply the full stiffness `K = K_bending + K_pillow` to `u`.
 ///
-/// Возвращает ошибку, если длина `u` или `v` не равна `grid.n_dofs()`.
+/// # Arguments
+/// - `grid`: Tensor grid.
+/// - `d`: Flexural rigidity.
+/// - `nu`: Poisson ratio.
+/// - `ks`: Pillow coefficient. A zero value omits the pillow.
+/// - `pillow`: Rectangle of the pillow.
+/// - `u`: Global displacement, length `grid.n_dofs()`.
+/// - `v`: Global force of the same length. It is overwritten.
+/// - `nthreads`: Number of Rayon chunks. Must be at least 1.
+///
+/// # Description
+/// `v` is cleared and then receives the bending product and the pillow
+/// product. Both products visit every owned rectangle of the whole grid.
+/// This is the operator used by the static solve before the hinge
+/// reduction.
+///
+/// # Returns
+/// - `()`: `v` holds `K u`. An error is returned when a vector length
+///   does not match the grid.
+///
+/// # Example
+/// ```
+/// use plate_bending::ElementalFormsOfLoadAndSupport::operator::apply_k;
+/// use plate_bending::data::Data;
+///
+/// let data = Data::stage_one().unwrap();
+/// let n = data.grid().n_dofs();
+/// let u = vec![0.0; n];
+/// let mut v = vec![1.0; n];
+/// apply_k(
+///     data.grid(),
+///     data.flexural(),
+///     data.nu(),
+///     data.ks(),
+///     data.pillow(),
+///     &u,
+///     &mut v,
+///     1,
+/// )
+/// .unwrap();
+/// assert!(v.iter().all(|value| *value == 0.0));
+/// ```
 pub fn apply_k(
     grid: &Grid,
     d: f64,
@@ -53,10 +86,10 @@ pub fn apply_k(
     Ok(())
 }
 
-/// Собрать полную диагональ `K = K_bending + K_pillow`.
+/// Assemble the full diagonal `K = K_bending + K_pillow`.
 ///
-/// Диагональ нужна решателю как простейший предобусловливатель.
-/// Перезаписывает `diag`, а не прибавляет к нему.
+/// The solver uses the diagonal as the simplest preconditioner.
+/// `diag` is overwritten rather than incremented.
 pub fn apply_k_diagonal(
     grid: &Grid,
     d: f64,

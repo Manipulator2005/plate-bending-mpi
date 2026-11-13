@@ -29,7 +29,38 @@ pub struct Solution {
     pub iterations: usize,
 }
 
-/// Solve the static hinge problem and recover moments and reactions.
+/// solve(data, nthreads) -> Result<Solution, ProjectError>
+///
+/// Static hinge solve: displacement, moments, reactions and the free residual.
+///
+/// # Arguments
+/// - `data`: Dimensionless plate, pillow and constant pressure.
+/// - `nthreads`: Number of Rayon chunks. Must be at least 1.
+///
+/// # Description
+/// The hinge trace is zero. The load is the constant `q` of `data`.
+/// The free system `K_ff d_f = f_f` is solved by Jacobi-preconditioned
+/// conjugate gradients. The diagonal is the diagonal of that same free
+/// block. Moments are then recovered at the center of every rectangle,
+/// and the full residual `K d - f` is saved as the reaction vector.
+///
+/// # Returns
+/// - `displacement`: Full vector. Fixed degrees of freedom stay at zero.
+/// - `moments`: `(M_x, M_y, M_xy)` at each element center.
+/// - `reactions`: Full residual, including the support reactions.
+/// - `residual`: Norm of the free part of that residual.
+/// - `seconds`: Time spent in the solve.
+/// - `iterations`: Number of conjugate-gradient iterations.
+///
+/// # Example
+/// ```
+/// use plate_bending::data::Data;
+/// use plate_bending::solver::solve;
+///
+/// let data = Data::stage_one().unwrap();
+/// let solution = solve(&data, 1).unwrap();
+/// assert!(solution.residual < 1e-8);
+/// ```
 pub fn solve(data: &Data, nthreads: usize) -> ProjectResult<Solution> {
     if nthreads == 0 {
         return Err(ProjectError::InvalidArgs(

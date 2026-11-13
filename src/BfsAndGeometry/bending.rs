@@ -1,3 +1,8 @@
+//! Bending stiffness of a rectangle and its action on the plate.
+//!
+//! The module builds one element matrix by integrating basis curvatures
+//! and applies the same form to every rectangle of the grid.
+
 use crate::BfsAndGeometry::bfs::{GAUSS_POINTS, GAUSS_WEIGHTS, basis_at};
 use crate::errors::ProjectError;
 use crate::errors::ProjectResult;
@@ -5,10 +10,10 @@ use crate::grid::Grid;
 use crate::ReductionAndSolution::reduction::chunk_idx;
 use rayon::prelude::*;
 
-/// Локальная матрица 16×16 одного прямоугольника
+/// Local 16 by 16 matrix of one rectangle.
 pub type LocalMatrix = [[f64; 16]; 16];
 
-/// Матрица материала Q, действующая на (w_xx, w_yy, 2w_xy)
+/// Material matrix `Q` acting on `(w_xx, w_yy, 2 w_xy)`.
 pub fn material(flexural: f64, nu: f64) -> [[f64; 3]; 3] {
     [
         [flexural, flexural * nu, 0.0],
@@ -34,7 +39,34 @@ fn check_material(flexural: f64, nu: f64) -> ProjectResult<()> {
     Ok(())
 }
 
-/// Изгибная жёсткость одного прямоугольника и её диагональ
+/// bending_matrix(hx, hy, flexural, nu) -> Result<(LocalMatrix, \[f64; 16\]), ProjectError>
+///
+/// Bending stiffness of one rectangle and its diagonal.
+///
+/// # Arguments
+/// - `hx`: Element width. Must be finite and positive.
+/// - `hy`: Element height. Must be finite and positive.
+/// - `flexural`: Flexural rigidity `D`. Must be positive.
+/// - `nu`: Poisson ratio. Must lie in `(-1, 1/2)`.
+///
+/// # Description
+/// The matrix is the integral of `b(z)^T Q b(u)` over the rectangle.
+/// `Q` is built from `D` and `nu`. Integration uses the four-point
+/// Gauss rule in each direction. The matrix is symmetric. Its diagonal
+/// is returned separately for the Jacobi preconditioner.
+///
+/// # Returns
+/// - `LocalMatrix`: Element matrix, 16 by 16.
+/// - `[f64; 16]`: Its diagonal.
+///
+/// # Example
+/// ```
+/// use plate_bending::BfsAndGeometry::bending::bending_matrix;
+///
+/// let (matrix, diagonal) = bending_matrix(1.0, 1.0, 1.0, 0.3).unwrap();
+/// assert_eq!(matrix.len(), 16);
+/// assert!(diagonal.iter().all(|value| *value > 0.0));
+/// ```
 pub fn bending_matrix(
     hx: f64,
     hy: f64,
@@ -64,7 +96,33 @@ pub fn bending_matrix(
     Ok((k, diagonal))
 }
 
-/// K_e u_e одного прямоугольника, посчитанное в точках Гаусса без матрицы
+/// element_bending_action(hx, hy, flexural, nu, u) -> Result<\[f64; 16\], ProjectError>
+///
+/// Bending force of one rectangle, without storing the element matrix.
+///
+/// # Arguments
+/// - `hx`: Element width. Must be finite and positive.
+/// - `hy`: Element height. Must be finite and positive.
+/// - `flexural`: Flexural rigidity `D`. Must be positive.
+/// - `nu`: Poisson ratio. Must lie in `(-1, 1/2)`.
+/// - `u`: Sixteen degrees of freedom of the rectangle.
+///
+/// # Description
+/// At each Gauss point the curvature of `u` is multiplied by `Q`.
+/// The result is tested against every basis curvature and accumulated
+/// with the Gauss weight and the element area. The product is the same
+/// as `bending_matrix * u`.
+///
+/// # Returns
+/// - `[f64; 16]`: Element force in the local degree-of-freedom order.
+///
+/// # Example
+/// ```
+/// use plate_bending::BfsAndGeometry::bending::element_bending_action;
+///
+/// let force = element_bending_action(1.0, 1.0, 1.0, 0.3, &[0.0; 16]).unwrap();
+/// assert!(force.iter().all(|value| *value == 0.0));
+/// ```
 pub fn element_bending_action(
     hx: f64,
     hy: f64,
@@ -137,6 +195,39 @@ where
     Ok(())
 }
 
+/// bending_action(grid, flexural, nu, u, v, nthreads) -> Result<(), ProjectError>
+///
+/// Add the plate bending stiffness applied to `u` into `v`.
+///
+/// # Arguments
+/// - `grid`: Tensor grid of rectangles.
+/// - `flexural`: Flexural rigidity `D`. Must be positive.
+/// - `nu`: Poisson ratio. Must lie in `(-1, 1/2)`.
+/// - `u`: Global displacement, length `grid.n_dofs()`.
+/// - `v`: Global force. The element forces are added to it.
+/// - `nthreads`: Number of Rayon chunks. Must be at least 1.
+///
+/// # Description
+/// Every rectangle is visited once. Its sixteen degrees of freedom are
+/// read from `u`, the element force is computed by Gauss integration,
+/// and that force is added to the same global numbers in `v`. The
+/// caller clears `v` when a product `K u` is required from scratch.
+///
+/// # Returns
+/// - `()`: `v` has been updated. An error is returned when a length or
+///   a material value is not admissible.
+///
+/// # Example
+/// ```
+/// use plate_bending::BfsAndGeometry::bending::bending_action;
+/// use plate_bending::grid::Grid;
+///
+/// let grid = Grid::new(&[0.0, 1.0], &[0.0, 1.0]).unwrap();
+/// let u = vec![0.0; grid.n_dofs()];
+/// let mut v = vec![0.0; grid.n_dofs()];
+/// bending_action(&grid, 1.0, 0.3, &u, &mut v, 1).unwrap();
+/// assert!(v.iter().all(|value| *value == 0.0));
+/// ```
 pub fn bending_action(
     grid: &Grid,
     flexural: f64,
