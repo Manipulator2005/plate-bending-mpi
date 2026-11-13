@@ -6,23 +6,23 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
 
-/// Static fields saved after a stage-one run.
+/// Статические поля, сохранённые после расчёта первого этапа.
 ///
-/// `displacement` is the full dimensionless solution vector.
+/// `displacement` — полный безразмерный вектор решения.
 pub struct StageOneResult<'a> {
     pub input: &'a FileInput,
     pub displacement: &'a [f64],
-    /// \(M_x, M_y, M_{xy}\) at the center of each rectangle, index `i + n_x * j`.
+    /// \(M_x, M_y, M_{xy}\) в центре каждого прямоугольника, индекс `i + n_x * j`.
     pub moments: &'a [[f64; 3]],
-    /// Full residual \(Kd - f\), including reactions at the fixed degrees of freedom.
+    /// Полная невязка \(Kd - f\), включая реакции на закреплённых степенях свободы.
     pub reactions: &'a [f64],
     pub residual: f64,
     pub seconds: f64,
 }
 
-/// Write the stage-one result to `path`, or to standard output when there is no path.
+/// Записать результат первого этапа в `path` или в стандартный вывод, если пути нет.
 ///
-/// The text is the same in both cases. A `.pmf` path is rejected, see [`save_stage_one`].
+/// Текст в обоих случаях один. Путь `.pmf` отклоняется, см. [`save_stage_one`].
 pub fn write_stage_one(path: Option<&Path>, result: &StageOneResult<'_>) -> ProjectResult<()> {
     match path {
         Some(path) => save_stage_one(path, result),
@@ -36,9 +36,9 @@ fn write_text(writer: &mut impl Write, text: &str) -> ProjectResult<()> {
     Ok(())
 }
 
-/// Write the stage-one result to its own text file.
+/// Записать результат первого этапа в отдельный текстовый файл.
 ///
-/// The path is the result file. A `.pmf` path is rejected: grid files stay input.
+/// Путь — файл результата. Путь `.pmf` отклоняется: файлы сеток остаются входом.
 pub fn save_stage_one(path: &Path, result: &StageOneResult<'_>) -> ProjectResult<()> {
     if is_pmf(path) {
         return Err(ProjectError::InvalidArgs(
@@ -73,10 +73,10 @@ pub fn format_stage_one(result: &StageOneResult<'_>) -> ProjectResult<String> {
     Ok(text)
 }
 
-/// Write \(w, w_x, w_y, w_{xy}\) at every grid node.
+/// Записать \(w, w_x, w_y, w_{xy}\) в каждом узле сетки.
 ///
-/// `displacement` has four entries per node, in that order.
-/// Each line is `x y w wx wy wxy` on the dimensionless grid.
+/// В `displacement` на узел приходится четыре числа, в этом порядке.
+/// Каждая строка — `x y w wx wy wxy` на безразмерной сетке.
 fn format_deflection(grid: &Grid, displacement: &[f64]) -> ProjectResult<String> {
     expect_length("displacement", displacement, grid.n_dofs())?;
     let mut text = String::from("deflection\nx y w wx wy wxy\n");

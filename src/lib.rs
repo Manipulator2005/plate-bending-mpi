@@ -1,16 +1,16 @@
-//! Static bending of a hinged plate.
+//! Статический изгиб шарнирно опёртой пластины.
 //!
-//! The program reads a problem, assembles stiffness and load, solves the
-//! reduced system and writes the deflection, moments and reactions.
+//! Программа читает постановку, собирает жёсткость и нагрузку, решает
+//! укороченную систему и записывает прогиб, моменты и реакции.
 //!
-//! - [`grid`] — tensor grid of rectangles;
-//! - [`data`] — material, pillow and loaded patch;
-//! - [`BfsAndGeometry`] — Bogner–Fox–Schmit basis and bending stiffness;
-//! - [`ElementalFormsOfLoadAndSupport`] — load, pillow, hinge and assembly;
-//! - [`ReductionAndSolution`] — conjugate gradients and moments;
-//! - [`solver`] — one static solve;
-//! - [`io`] — reading the problem and writing the result;
-//! - [`cli`] — command-line arguments.
+//! - [`grid`] — тензорная сетка из прямоугольников;
+//! - [`data`] — материал, подушка и площадка нагрузки;
+//! - [`BfsAndGeometry`] — базис Богонера–Фокса–Шмита и изгибная жёсткость;
+//! - [`ElementalFormsOfLoadAndSupport`] — нагрузка, подушка, шарнир и сборка;
+//! - [`ReductionAndSolution`] — метод сопряжённых градиентов и моменты;
+//! - [`solver`] — одно статическое решение;
+//! - [`io`] — чтение постановки и запись результата;
+//! - [`cli`] — аргументы командной строки.
 
 #[allow(non_snake_case)]
 pub mod BfsAndGeometry;
@@ -32,21 +32,19 @@ use solver::solve;
 
 /// run(config) -> Result<(), ProjectError>
 ///
-/// Read one static problem, solve it and write the stage-one result.
+/// Прочитать одну статическую задачу, решить её и записать результат первого этапа.
 ///
 /// # Arguments
-/// - `config.input_path`: Text problem or a `.pmf` grid.
-/// - `config.output_path`: Text result. `None` writes to standard output.
-/// - `config.threads`: Number of worker threads passed to the solver.
+/// - `config.input_path`: текстовая постановка или сетка `.pmf`.
+/// - `config.output_path`: текстовый результат. `None` пишет в стандартный вывод.
+/// - `config.threads`: число рабочих потоков, которое передаётся решателю.
 ///
 /// # Description
-/// The input is converted to dimensionless data. `solve` computes the
-/// hinge displacement, the element-center moments and the reactions.
-/// The same text layout is then written to the selected output.
+/// Вход переводится в безразмерные данные. `solve` считает прогиб при шарнире,
+/// моменты в центрах элементов и реакции. Тот же текст записывается в выбранный выход.
 ///
 /// # Returns
-/// - `()`: The result has been written. An error is returned when the
-///   input cannot be read or the solve fails.
+/// - `()`: результат записан. Ошибка возвращается, если вход не читается или решение не удалось.
 ///
 /// # Example
 /// ```

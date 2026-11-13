@@ -1,13 +1,13 @@
-//! Second derivatives and moments of one rectangle.
+//! Вторые производные и моменты одного прямоугольника.
 //!
-//! The module recovers the curvature of a Bogner–Fox–Schmit field at a
-//! point of an element and turns it into the moments `M_x`, `M_y` and `M_xy`.
+//! Модуль восстанавливает кривизну поля Богонера–Фокса–Шмита в точке
+//! элемента и переводит её в моменты `M_x`, `M_y` и `M_xy`.
 
 use crate::errors::ProjectError;
 use crate::errors::ProjectResult;
 
-/// Bogner–Fox–Schmit basis on \[0,1\]. Structure contains
-/// BFS functions and their derivatives.
+/// Базис Богонера–Фокса–Шмита на \[0,1\]. Структура хранит
+/// функции BFS и их производные.
 #[derive(Debug, Clone, Copy)]
 pub struct BFSbasis {
     pub h0: fn(f64) -> f64,
@@ -42,12 +42,12 @@ impl BFSbasis {
         }
     }
 
-    /// Second derivatives \((w_{xx}, w_{yy}, w_{xy})\) of one rectangle.
+    /// Вторые производные \((w_{xx}, w_{yy}, w_{xy})\) одного прямоугольника.
     ///
-    /// `d` holds the 16 coefficients of that rectangle: corners
-    /// \((0,0),\ (1,0),\ (1,1),\ (0,1)\), and inside each corner
-    /// \(w,\ w_x,\ w_y,\ w_{xy}\). `xi` and `eta` are the reference
-    /// coordinates of the sample point.
+    /// `d` хранит 16 коэффициентов этого прямоугольника: углы
+    /// \((0,0),\ (1,0),\ (1,1),\ (0,1)\), а внутри угла
+    /// \(w,\ w_x,\ w_y,\ w_{xy}\). `xi` и `eta` — эталонные
+    /// координаты точки.
     pub fn second_derivatives(
         &self,
         d: &[f64],
@@ -110,25 +110,25 @@ impl BFSbasis {
 
     /// get_moments(d, hx, hy, xi, eta, flexural, nu) -> Result<\[f64; 3\], ProjectError>
     ///
-    /// Bending moments of one rectangle at a reference point.
+    /// Изгибающие моменты одного прямоугольника в эталонной точке.
     ///
     /// # Arguments
-    /// - `d`: Sixteen coefficients of the rectangle.
-    /// - `hx`: Element width. Must be finite and positive.
-    /// - `hy`: Element height. Must be finite and positive.
-    /// - `xi`: Reference coordinate along `x`, from 0 to 1.
-    /// - `eta`: Reference coordinate along `y`, from 0 to 1.
-    /// - `flexural`: Flexural rigidity `D`. Must be positive.
-    /// - `nu`: Poisson ratio. Must lie in `(-1, 1/2)`.
+    /// - `d`: шестнадцать коэффициентов прямоугольника.
+    /// - `hx`: ширина элемента. Конечная и положительная.
+    /// - `hy`: высота элемента. Конечная и положительная.
+    /// - `xi`: эталонная координата вдоль `x`, от 0 до 1.
+    /// - `eta`: эталонная координата вдоль `y`, от 0 до 1.
+    /// - `flexural`: изгибная жёсткость `D`. Положительная.
+    /// - `nu`: коэффициент Пуассона. Лежит в `(-1, 1/2)`.
     ///
     /// # Description
-    /// The second derivatives of the Bogner–Fox–Schmit field are recovered
-    /// at `(xi, eta)`. The moments then follow the isotropic plate law
-    /// `M_x = -D (w_xx + nu w_yy)`, `M_y = -D (nu w_xx + w_yy)` and
+    /// Вторые производные поля Богонера–Фокса–Шмита восстанавливаются
+    /// в точке `(xi, eta)`. Моменты затем следуют закону изотропной пластины
+    /// `M_x = -D (w_xx + nu w_yy)`, `M_y = -D (nu w_xx + w_yy)` и
     /// `M_xy = -D (1 - nu) w_xy`.
     ///
     /// # Returns
-    /// - `[f64; 3]`: The triple `(M_x, M_y, M_xy)`.
+    /// - `[f64; 3]`: тройка `(M_x, M_y, M_xy)`.
     ///
     /// # Example
     /// ```

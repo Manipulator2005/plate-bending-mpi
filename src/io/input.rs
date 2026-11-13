@@ -1,10 +1,10 @@
-//! Problem text and a `.pmf` grid, then the dimensionless `Data`.
+//! Текст постановки и сетка `.pmf`, затем безразмерные `Data`.
 //!
-//! A text file lists `x`, `y`, `D`, `nu`, `pillow`, `ks`, `load` and `q`.
-//! `grid <path>` takes the lines and the material from that mesh instead.
-//! A `.pmf` file alone has no pillow or load: both patches cover the plate,
-//! `ks` is 0 and `q` is 0. Scales come from this problem, and `Data` is scaled
-//! before it is returned.
+//! Текстовый файл перечисляет `x`, `y`, `D`, `nu`, `pillow`, `ks`, `load` и `q`.
+//! `grid <путь>` берёт линии и материал из этой сетки.
+//! Один файл `.pmf` не задаёт подушку и нагрузку: обе площадки покрывают пластину,
+//! `ks` равен 0 и `q` равен 0. Масштабы берутся из этой постановки, и `Data`
+//! обезразмеривается до возврата.
 
 use super::{FileInput, Scales, format_row, is_pmf};
 use crate::data::Data;
@@ -14,9 +14,9 @@ use crate::grid::Grid;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Read a problem from a text file or from a PMF grid.
+/// Прочитать постановку из текстового файла или из сетки PMF.
 ///
-/// A `grid` path inside the text is resolved from the text file's directory.
+/// Путь `grid` внутри текста отсчитывается от каталога самого текстового файла.
 pub fn load_input(path: &Path) -> ProjectResult<FileInput> {
     if is_pmf(path) {
         return problem_from_mesh(path);
@@ -25,16 +25,16 @@ pub fn load_input(path: &Path) -> ProjectResult<FileInput> {
     parse_text(&text, path.parent())
 }
 
-/// Write the dimensionless problem as text.
+/// Записать безразмерную постановку текстом.
 pub fn save_input(path: &Path, input: &FileInput) -> ProjectResult<()> {
     fs::write(path, format_input(input))?;
     Ok(())
 }
 
-/// Parse problem text, choose scales from it, and store the dimensionless `Data`.
+/// Разобрать текст постановки, выбрать из него масштабы и сохранить безразмерные `Data`.
 ///
-/// `pillow` and `load` are `x0 x1 y0 y1`. `density` defaults to 1 when the
-/// text has no grid file. Blank lines and `#` comments are ignored.
+/// `pillow` и `load` задаются как `x0 x1 y0 y1`. `density` по умолчанию равна 1,
+/// если в тексте нет файла сетки. Пустые строки и комментарии `#` пропускаются.
 pub fn parse_input(text: &str) -> ProjectResult<FileInput> {
     parse_text(text, None)
 }
@@ -51,8 +51,8 @@ fn parse_text(text: &str, directory: Option<&Path>) -> ProjectResult<FileInput> 
     scale_problem(problem.into_data(directory)?)
 }
 
-/// Fields collected from the problem text. Absent fields stay `None` until
-/// `into_data` fills them from a grid file or reports a missing key.
+/// Поля, собранные из текста постановки. Отсутствующие остаются `None`, пока
+/// `into_data` не заполнит их из файла сетки или не сообщит о пропущенном ключе.
 #[derive(Default)]
 struct TextProblem {
     x: Option<Vec<f64>>,
@@ -135,7 +135,7 @@ impl TextProblem {
     }
 }
 
-/// Geometry and material come from the mesh. The mesh has no pillow or load.
+/// Геометрия и материал берутся из сетки. В сетке нет подушки и нагрузки.
 fn problem_from_mesh(path: &Path) -> ProjectResult<FileInput> {
     let mesh = super::pmf::load_tensor_mesh(path)?;
     let whole_plate = [0.0, mesh.grid.lx(), 0.0, mesh.grid.ly()];
@@ -166,7 +166,7 @@ fn fill_from_mesh(problem: &mut TextProblem, path: &Path) -> ProjectResult<()> {
     Ok(())
 }
 
-/// Take the mesh value. A value already written in the text must be the same.
+/// Берётся значение из сетки. Значение, уже записанное в тексте, должно совпасть.
 fn use_mesh_lines(written: Option<Vec<f64>>, mesh: &[f64], key: &str) -> ProjectResult<Vec<f64>> {
     match written {
         None => Ok(mesh.to_vec()),
@@ -206,7 +206,7 @@ fn scales_of(data: &Data) -> Scales {
     }
 }
 
-/// A relative grid path is taken from `directory` when the text came from a file.
+/// Относительный путь сетки отсчитывается от `directory`, если текст пришёл из файла.
 fn grid_file(directory: Option<&Path>, written: &str) -> PathBuf {
     let path = Path::new(written);
     if path.is_absolute() {

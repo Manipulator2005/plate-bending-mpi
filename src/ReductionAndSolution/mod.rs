@@ -1,11 +1,11 @@
-//! Solution of the reduced system (without hinged supports) and recovery of the moments.
+//! Решение укороченной системы без шарнирных опор и восстановление моментов.
 //!
-//! The module evaluates dot products, solves the system by conjugate
-//! gradients and recovers the moments from the computed deflection.
+//! Модуль считает скалярные произведения, решает систему методом
+//! сопряжённых градиентов и восстанавливает моменты по найденному прогибу.
 //!
-//! - [`reduction`] — thread chunks, dot product, norm and axpy;
-//! - [`pcg`] — preconditioned conjugate gradients;
-//! - [`moments`] — second derivatives and moments of one rectangle.
+//! - [`reduction`] — куски для потоков, скалярное произведение, норма и axpy;
+//! - [`pcg`] — предобусловленный метод сопряжённых градиентов;
+//! - [`moments`] — вторые производные и моменты одного прямоугольника.
 
 pub mod moments;
 pub mod pcg;

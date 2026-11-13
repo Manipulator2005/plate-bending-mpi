@@ -1,18 +1,18 @@
-//! Elastic pillow: `K_pillow u` and its diagonal.
+//! Упругая подушка: `K_pillow u` и её диагональ.
 //!
-//! The pillow resists deflection in proportion to its value. Its contribution
-//! to the stiffness of element `e` is `∫_e ks N_r N_s dΩ`. Unlike bending,
-//! the pillow does not use derivatives: at each point it reacts only to `w`.
+//! Подушка сопротивляется прогибу пропорционально его величине. Её вклад
+//! в жёсткость элемента `e` равен `∫_e ks N_r N_s dΩ`. В отличие от изгиба
+//! подушка не использует производные: в каждой точке она реагирует только на `w`.
 //!
-//! Both functions of this module add into their vectors. The caller clears them.
+//! Обе функции модуля прибавляют к своим векторам. Обнуляет их вызывающий.
 use crate::BfsAndGeometry::bfs::{N_GAUSS, GAUSS_POINTS, GAUSS_WEIGHTS, basis_at};
 use crate::data::{element_inside, Patch};
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
 use crate::ElementalFormsOfLoadAndSupport::parallel::parallel_accumulate;
 
-/// Add the contribution of rectangle `(i, j)` to `K_pillow u`
-/// into the local buffer `target`.
+/// Прибавить вклад прямоугольника `(i, j)` в `K_pillow u`
+/// к локальному буферу `target`.
 fn accumulate_element_support_action(
     grid: &Grid,
     u: &[f64],
@@ -56,8 +56,8 @@ fn accumulate_element_support_action(
     Ok(())
 }
 
-/// Add the contribution of rectangle `(i, j)` to the pillow diagonal
-/// into the local buffer `target`.
+/// Прибавить вклад прямоугольника `(i, j)` в диагональ подушки
+/// к локальному буферу `target`.
 fn accumulate_element_support_diagonal(
     grid: &Grid,
     ks: f64,
@@ -88,21 +88,21 @@ fn accumulate_element_support_diagonal(
     Ok(())
 }
 
-/// Add the pillow part of `K u` into `v`.
+/// Прибавить к `v` вклад подушки в `K u`.
 ///
 /// # Arguments
-/// - `grid`: tensor grid.
-/// - `patch`: rectangular pillow patch.
-/// - `ks`: pillow coefficient. A zero value leaves `v` unchanged.
-/// - `u`: global unknown vector of length `grid.n_dofs()`.
-/// - `v`: global result vector of the same length.
+/// - `grid`: тензорная сетка.
+/// - `patch`: прямоугольная площадка подушки.
+/// - `ks`: коэффициент подушки. Нуль оставляет `v` без изменений.
+/// - `u`: глобальный вектор неизвестных длины `grid.n_dofs()`.
+/// - `v`: глобальный вектор результата той же длины.
 ///
 /// # Description
-/// The function adds into `v` rather than overwriting it.
+/// Функция прибавляет к `v`, а не перезаписывает его.
 ///
 /// # Returns
-/// - `()`: `v` has been updated. An error is returned when `u` or `v`
-///   does not have length `grid.n_dofs()`.
+/// - `()`: `v` обновлён. Ошибка возвращается, если длина `u` или `v`
+///   не равна `grid.n_dofs()`.
 pub fn support_action(
     grid: &Grid,
     patch: Patch,
@@ -145,13 +145,13 @@ pub fn support_action(
     Ok(())
 }
 
-/// Add the diagonal of the pillow matrix into `diag`.
+/// Прибавить диагональ матрицы подушки к `diag`.
 ///
-/// A diagonal entry is `∫_e ks N_r² dΩ`. All 16 functions contribute,
-/// including the derivative ones:
+/// Диагональный элемент равен `∫_e ks N_r² dΩ`. Вклад дают все 16 функций,
+/// включая производные:
 /// `diag[r] += Σ weight · area · ks · N_r²`.
 ///
-/// Returns an error when `diag.len()` is not `grid.n_dofs()`.
+/// Ошибка возвращается, если `diag.len()` не равно `grid.n_dofs()`.
 pub fn support_diagonal(
     grid: &Grid,
     patch: Patch,
@@ -192,13 +192,13 @@ mod tests {
     use super::{support_action, support_diagonal};
     use crate::data::Data;
 
-    /// On a flat lift `w = 1` the pillow returns `ks` times the load
-    /// column of `q = 1` on the same patch, in all 16 components,
-    /// including the derivative ones.
+    /// На плоском подъёме `w = 1` подушка даёт `ks`, умноженное на столбец
+    /// силы от `q = 1` на той же площадке, во всех 16 компонентах,
+    /// включая производные.
     ///
-    /// The pillow enters the stiffness as `K[r, s] = ∫ ks N_r N_s`. With
-    /// `u_s = 1` on the `w` components, `v[r] = ∫ ks N_r w dΩ = ks ∫ N_r dΩ`,
-    /// which is the force vector of a unit load on the same patch.
+    /// Подушка входит в жёсткость как `K[r, s] = ∫ ks N_r N_s`. При
+    /// `u_s = 1` на компонентах `w` получается `v[r] = ∫ ks N_r w dΩ = ks ∫ N_r dΩ`,
+    /// то есть вектор силы единичной нагрузки на той же площадке.
     #[test]
     fn pillow_on_flat_lift_matches_load_column() {
         let data = Data::stage_one().expect("данные первого опыта");
@@ -239,8 +239,8 @@ mod tests {
         );
     }
 
-    /// The sum of the `w` components equals `ks ∫ w dΩ` over the pillow.
-    /// For `w = 1` and `ks = 10` that is `ks` times the pillow area,
+    /// Сумма компонент `w` равна `ks ∫ w dΩ` по подушке.
+    /// При `w = 1` и `ks = 10` это `ks`, умноженное на площадь подушки,
     /// `10 · 0.3 = 3.0`.
     #[test]
     fn pillow_total_equals_ks_times_pillow_area() {
@@ -267,14 +267,14 @@ mod tests {
         );
     }
 
-    /// Nodes that touch no pillow rectangle receive neither an action
-    /// contribution nor a diagonal contribution.
+    /// Узлы, не касающиеся ни одного прямоугольника подушки, не получают
+    /// ни вклада в действие, ни вклада в диагональ.
     ///
-    /// Some nodes are corners of both a pillow rectangle and a rectangle
-    /// outside the pillow. Those nodes do receive a pillow contribution.
-    /// Node `(1, 1)` is shared by rectangles `(0, 0)` and `(1, 1)`, and
-    /// `(1, 1)` lies on the pillow. The check covers every degree of
-    /// freedom that belongs to no pillow rectangle.
+    /// Некоторые узлы — углы и прямоугольника подушки, и прямоугольника
+    /// вне неё. Такие узлы вклад подушки получают. Узел `(1, 1)` общий
+    /// у прямоугольников `(0, 0)` и `(1, 1)`, и `(1, 1)` лежит на подушке.
+    /// Проверка охватывает каждую степень свободы, которая не входит
+    /// ни в один прямоугольник подушки.
     #[test]
     fn rectangle_off_pillow_gets_nothing() {
         let data = Data::stage_one().expect("данные первого опыта");
@@ -335,9 +335,9 @@ mod tests {
         assert!(nonzero > 0, "подушка не дала ни одного ненулевого вклада");
     }
 
-    /// The pillow diagonal is strictly positive on the pillow and
-    /// nonnegative everywhere. It is added to the bending diagonal before
-    /// the preconditioner divides.
+    /// Диагональ подушки строго положительна на подушке и неотрицательна
+    /// везде. Она складывается с диагональю изгиба до деления
+    /// в предобусловливателе.
     #[test]
     fn pillow_diagonal_is_positive_on_pillow() {
         let data = Data::stage_one().expect("данные первого опыта");
@@ -376,7 +376,7 @@ mod tests {
         }
     }
 
-    /// `ks = 0` adds nothing.
+    /// `ks = 0` ничего не прибавляет.
     #[test]
     fn zero_ks_leaves_vector_untouched() {
         let data = Data::stage_one().expect("данные первого опыта");
@@ -399,7 +399,7 @@ mod tests {
         assert!(v2.iter().all(|x| *x == 0.0));
     }
 
-    /// A second call doubles the contribution, as with `assemble_load`.
+    /// Второй вызов удваивает вклад, как у `assemble_load`.
     #[test]
     fn repeated_call_accumulates() {
         let data = Data::stage_one().expect("данные первого опыта");
@@ -435,7 +435,7 @@ mod tests {
         assert_eq!(v.len(), grid.n_dofs());
     }
 
-    /// Wrong lengths of `u`, `v` and `diag` are rejected.
+    /// Неверные длины `u`, `v` и `diag` отвергаются.
     #[test]
     fn wrong_vector_lengths_are_rejected() {
         let data = Data::stage_one().expect("данные первого опыта");
@@ -454,11 +454,11 @@ mod tests {
         assert!(support_diagonal(grid, pillow, ks, &mut diag_short).is_err());
     }
     
-    /// Symmetry: `u^T (K_pillow w) = w^T (K_pillow u)`.
+    /// Симметрия: `u^T (K_pillow w) = w^T (K_pillow u)`.
     ///
-    /// This is the main property of the pillow matrix. The test catches
-    /// interpolation mistakes inside an element, including a sum that
-    /// misses some of the 16 shape functions.
+    /// Это главное свойство матрицы подушки. Тест ловит ошибки
+    /// интерполяции внутри элемента, в том числе сумму, в которой
+    /// не хватает части из 16 функций формы.
     #[test]
     fn support_operator_is_symmetric() {
         let data = Data::stage_one().expect("данные первого опыта");

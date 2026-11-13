@@ -1,7 +1,7 @@
-//! Solver vector operations and splitting a range across threads.
+//! Векторные операции решателя и разбиение диапазона по потокам.
 //!
-//! The module divides work between threads and computes a dot product,
-//! a norm and `y ← y + a x` without a write race.
+//! Модуль делит работу между потоками и считает скалярное произведение,
+//! норму и `y ← y + a x` без гонки при записи.
 
 use crate::errors::ProjectError;
 use crate::errors::ProjectResult;

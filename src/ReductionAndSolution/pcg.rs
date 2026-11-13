@@ -1,28 +1,28 @@
-//! Preconditioned conjugate gradients.
+//! Предобусловленный метод сопряжённых градиентов.
 //!
-//! The module solves a symmetric positive definite system `A x = b`.
-//! The caller supplies the preconditioner and the matrix action.
+//! Модуль решает симметричную положительно определённую систему `A x = b`.
+//! Предобусловливатель и действие матрицы задаёт вызывающий.
 
 use crate::errors::ProjectError;
 use crate::errors::ProjectResult;
 use crate::ReductionAndSolution::reduction::{axpy, dot, norm};
 use rayon::prelude::*;
 
-/// Absolute part of the stopping test for dimensionless checks.
+/// Абсолютная часть критерия остановки для безразмерных проверок.
 const ABS_TOL: f64 = 1e-10;
-/// Relative part of the stopping test, multiplied by `||b||`.
+/// Относительная часть критерия остановки, умножается на `||b||`.
 const REL_TOL: f64 = 1e-8;
-/// Iteration limit for conjugate gradients. Reaching it is a failure.
+/// Предел итераций метода сопряжённых градиентов. Его достижение — отказ.
 const MAX_ITER: usize = 10_000;
-/// `p'Ap` at or below `64 eps ||p|| ||Ap||` is treated as a numerical breakdown.
-/// The same factor appears in the FGMRES direction test.
+/// `p'Ap` не выше `64 eps ||p|| ||Ap||` считается численным срывом.
+/// Тот же множитель стоит в проверке направлений FGMRES.
 const CURVATURE_FACTOR: f64 = 64.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
 pub struct PcgInfo {
-    /// Number of iterations performed in PCG.
+    /// Число выполненных итераций метода сопряжённых градиентов.
     pub iterations: usize,
-    /// Real residual, `||b - Ax||`, at the end of the iteration.
+    /// Истинная невязка `||b - Ax||` в конце итерации.
     pub residual: f64,
 }
 
@@ -32,7 +32,7 @@ pub enum StopStatus {
     Continue,
 }
 
-/// Compute real residual. The function is needed for tests.
+/// Посчитать истинную невязку. Функция нужна тестам.
 pub fn compute_residual(
     operator: &dyn Fn(&[f64], &mut [f64]) -> ProjectResult<()>,
     x: &[f64],
@@ -47,7 +47,7 @@ pub fn compute_residual(
     Ok(())
 }
 
-/// True residual `||b - Ax||`: success, continue, or a hard failure.
+/// Истинная невязка `||b - Ax||`: успех, продолжение или жёсткий отказ.
 pub fn stop_check(
     residual_norm: f64,
     rhs_norm: f64,
@@ -71,30 +71,30 @@ pub fn stop_check(
 
 /// pcg_solve(prec, operator, x, b, nthreads) -> Result<PcgInfo, ProjectError>
 ///
-/// Preconditioned conjugate gradients for a symmetric positive definite system.
+/// Предобусловленный метод сопряжённых градиентов для симметричной положительно определённой системы.
 ///
 /// # Arguments
-/// - `prec`: Preconditioner. It overwrites its second argument with `P^{-1} r`.
-/// - `operator`: Matrix action. It overwrites its second argument with `A x`.
-/// - `x`: Solution vector. The iteration starts from its current contents.
-/// - `b`: Right-hand side. Its length must equal `x.len()`.
-/// - `nthreads`: Number of threads used by the dot products. Must be at least 1.
+/// - `prec`: предобусловливатель. Перезаписывает второй аргумент значением `P^{-1} r`.
+/// - `operator`: действие матрицы. Перезаписывает второй аргумент значением `A x`.
+/// - `x`: вектор решения. Итерация начинается с его текущего содержимого.
+/// - `b`: правая часть. Длина должна совпадать с `x.len()`.
+/// - `nthreads`: число потоков скалярных произведений. Не меньше 1.
 ///
 /// # Description
-/// The method solves `A x = b` for a symmetric positive definite `A`.
-/// Each iteration computes `alpha = (r^T z) / (p^T A p)`, updates `x` and
-/// the recurrent residual, and builds the next direction. The true residual
-/// `b - A x` is recomputed before the first direction and before a successful
-/// return. The iteration stops when
+/// Метод решает `A x = b` для симметричной положительно определённой `A`.
+/// На итерации считается `alpha = (r^T z) / (p^T A p)`, обновляются `x` и
+/// рекуррентная невязка, строится следующее направление. Истинная невязка
+/// `b - A x` пересчитывается перед первым направлением и перед успешным
+/// возвратом. Итерация останавливается при
 /// `||b - A x|| <= 1e-10 + 1e-8 ||b||`.
-/// A non-positive curvature `p^T A p`, a non-finite value, or 10000
-/// iterations without that tolerance is an error.
+/// Неположительная кривизна `p^T A p`, неконечное число или 10000
+/// итераций без этого допуска — ошибка.
 ///
 /// # Returns
-/// - `iterations`: Number of directions that were accepted.
-/// - `residual`: Norm of the true residual `||b - A x||`.
+/// - `iterations`: число принятых направлений.
+/// - `residual`: норма истинной невязки `||b - A x||`.
 ///
-/// The solution itself is written into `x`.
+/// Само решение записывается в `x`.
 ///
 /// # Example
 /// ```

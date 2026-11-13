@@ -1,10 +1,10 @@
-//! Rectangle basis and bending stiffness.
+//! Базис прямоугольника и изгибная жёсткость.
 //!
-//! This module defines the 16 Bogner–Fox–Schmit functions and uses them
-//! to form the bending contribution to the plate stiffness.
+//! Модуль задаёт 16 функций Богонера–Фокса–Шмита и собирает из них
+//! вклад изгиба в жёсткость пластины.
 //!
-//! - [`bfs`] — Hermite polynomials and basis values at a point of an element;
-//! - [`bending`] — element stiffness matrix and its action on the plate.
+//! - [`bfs`] — многочлены Эрмита и значения базиса в точке элемента;
+//! - [`bending`] — матрица жёсткости элемента и её действие на пластину.
 
 pub mod bending;
 pub mod bfs;

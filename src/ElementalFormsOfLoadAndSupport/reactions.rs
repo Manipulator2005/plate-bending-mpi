@@ -1,33 +1,31 @@
-//! Support reactions and the balance of transverse forces.
+//! Реакции опор и баланс поперечных сил.
 //!
-//! A reaction is the residual of the full system `r = K d − f`, computed
-//! before the fixed rows are removed. On free numbers it is close to zero
-//! (the solver remainder); on fixed numbers it is the support force.
-//! Components of `w` are transverse forces. Components of the derivatives
-//! are the conjugate generalized forces. They are not one force.
+//! Реакция — невязка полной системы `r = K d − f`, посчитанная до исключения
+//! закреплённых строк. На свободных номерах она близка к нулю (остаток
+//! решателя), на закреплённых это сила опоры. Компоненты `w` — поперечные
+//! силы. Компоненты производных — сопряжённые им обобщённые усилия. Это не одна сила.
 //!
-//! The module provides:
-//! - [`reactions`] — the full vector `r = K d − f`;
-//! - [`total_lateral_force`] — the sum of every `w` component;
-//! - [`pillow_integral`] — the integral `∫ k_s w dΩ` over the pillow;
-//! - [`load_integral`] — the load integral `∫ q dΩ` over the patch;
-//! - [`balance_residual`] — the difference of the two sides of the balance.
+//! Модуль даёт:
+//! - [`reactions`] — полный вектор `r = K d − f`;
+//! - [`total_lateral_force`] — сумму всех компонент `w`;
+//! - [`pillow_integral`] — интеграл `∫ k_s w dΩ` по подушке;
+//! - [`load_integral`] — интеграл нагрузки `∫ q dΩ` по площадке;
+//! - [`balance_residual`] — разность двух сторон баланса.
 use crate::BfsAndGeometry::bfs::{N_GAUSS, GAUSS_POINTS, GAUSS_WEIGHTS, basis_at};
 use crate::data::{element_inside, Patch};
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
 use crate::ElementalFormsOfLoadAndSupport::operator::apply_k;
 
-/// Compute the full reaction vector `r = K d − f`.
+/// Посчитать полный вектор реакции `r = K d − f`.
 ///
-/// All three vectors have length `grid.n_dofs()`:
-/// - `d_full` — the full displacement, after the short solution has been
-///   expanded;
-/// - `f_full` — the full right-hand side, including the load and, when
-///   present, an edge-moment contribution.
+/// Все три вектора имеют длину `grid.n_dofs()`:
+/// - `d_full` — полный прогиб после раскладки короткого решения;
+/// - `f_full` — полная правая часть, включая нагрузку и, если он есть,
+///   вклад краевого момента.
 ///
-/// Returns `r` of the same length. Free components are small (the solver
-/// residual). Fixed components are the support reactions.
+/// Возвращает `r` той же длины. Свободные компоненты малы (невязка
+/// решателя). Закреплённые — реакции опор.
 pub fn reactions(
     grid: &Grid,
     d: f64,
@@ -62,24 +60,23 @@ pub fn reactions(
     Ok(kd)
 }
 
-/// Sum of the vector components that store the deflection `w`.
+/// Сумма компонент вектора, в которых лежит прогиб `w`.
 ///
-/// The `w` components sit at positions `0, 4, 8, ...` because every node
-/// stores the tuple `(w, w_x, w_y, w_xy)`.
+/// Компоненты `w` стоят на позициях `0, 4, 8, ...`, потому что каждый узел
+/// хранит четвёрку `(w, w_x, w_y, w_xy)`.
 ///
-/// The function does not check the length. The caller passes a vector
-/// of length `4 * n_nodes`.
+/// Функция не проверяет длину. Вызывающий передаёт вектор длины `4 * n_nodes`.
 pub fn total_lateral_force(r_full: &[f64]) -> f64 {
     r_full.iter().step_by(4).sum()
 }
 
-/// Numerically integrate `∫_{P_s} k_s w dΩ`.
+/// Численно посчитать интеграл `∫_{P_s} k_s w dΩ`.
 ///
-/// `w(x, y)` is interpolated from the nodal values in `d_full`. The
-/// integral uses the same Gauss rule as the pillow assembly, so the
-/// result is consistent with the pillow matrix.
+/// `w(x, y)` интерполируется по узловым значениям из `d_full`. Интеграл
+/// берётся той же квадратурой Гаусса, что и сборка подушки, поэтому
+/// результат согласован с матрицей подушки.
 ///
-/// Returns an error when `d_full.len()` is not `grid.n_dofs()`.
+/// Ошибка возвращается, если `d_full.len()` не равно `grid.n_dofs()`.
 pub fn pillow_integral(
     grid: &Grid,
     pillow: Patch,
@@ -131,11 +128,11 @@ pub fn pillow_integral(
     Ok(integral)
 }
 
-/// Integral of the distributed load `∫_P q dΩ`.
+/// Интеграл распределённой нагрузки `∫_P q dΩ`.
 ///
-/// For a patch and a constant `q` this is `q` times the area. If `q`
-/// is a function, the same quadrature as `assemble_load` is used, so
-/// the sum of the `w` components of the load equals this number.
+/// Для площадки и постоянной `q` это `q`, умноженное на площадь. Если `q`
+/// — функция, используется та же квадратура, что и в `assemble_load`, поэтому
+/// сумма компонент `w` нагрузки равна этому числу.
 pub fn load_integral<F>(grid: &Grid, load:Patch, q: F) -> ProjectResult<f64>
 where
     F: Fn(f64, f64) -> f64,
@@ -167,19 +164,18 @@ where
     Ok(integral)
 }
 
-/// Difference of the two sides of the transverse-force balance.
+/// Разность двух сторон баланса поперечных сил.
 ///
-/// The left side is the sum of every `w` component of the reaction, not
-/// only the fixed ones. The right side is `∫ k_s w dΩ − ∫ q dΩ`.
+/// Левая сторона — сумма всех компонент `w` реакции, не только закреплённых.
+/// Правая сторона — `∫ k_s w dΩ − ∫ q dΩ`.
 ///
-/// On an exact solution `K d − f = 0` on the free numbers, so the sum of
-/// the remaining fixed `w` components matches the full sum. The function
-/// returns the left side minus the right side. On correct data the result
-/// is close to zero.
+/// На точном решении `K d − f = 0` на свободных номерах, поэтому сумма
+/// оставшихся закреплённых компонент `w` совпадает с полной суммой. Функция
+/// возвращает левую сторону минус правую. На верных данных результат близок к нулю.
 ///
-/// The identity also holds for an arbitrary vector `d` that is not a
-/// solution: bending contributes no net transverse force, and the pillow
-/// and load are already on the right-hand side.
+/// Тождество верно и для произвольного вектора `d`, который не является
+/// решением: изгиб не даёт суммарной поперечной силы, а подушка и нагрузка
+/// уже стоят в правой части.
 pub fn balance_residual<F> (
     grid: &Grid,
     d: f64,
@@ -212,7 +208,7 @@ mod tests {
     use crate::data::Data;
     use crate::ElementalFormsOfLoadAndSupport::load::assemble_load;
 
-    /// Helper: the full right-hand side of the first experiment.
+    /// Вспомогательное: полная правая часть первого опыта.
     fn stage_one_load(data: &Data) -> Vec<f64> {
         let q_value = data.q();
         let mut f = vec![0.0_f64; data.grid().n_dofs()];
@@ -226,14 +222,14 @@ mod tests {
         f
     }
 
-    /// The reaction on free numbers is small when `d` solves the system.
+    /// Реакция на свободных номерах мала, если `d` решает систему.
     ///
-    /// On an exact solution `K d = f` on the free numbers, so those
-    /// components of `r` are nearly zero. The homogeneous case `d = 0`,
-    /// `f = 0` is trivial. For a nonzero load the useful check is a
-    /// vector `d` that actually solves the system: the free components
-    /// of `r` are then about zero. The first experiment does not use a
-    /// zero `d`, so that check lives in the balance test below.
+    /// На точном решении `K d = f` на свободных номерах, поэтому эти
+    /// компоненты `r` почти нулевые. Однородный случай `d = 0`,
+    /// `f = 0` тривиален. При ненулевой нагрузке полезная проверка —
+    /// вектор `d`, который действительно решает систему: свободные
+    /// компоненты `r` тогда около нуля. Первый опыт не берёт нулевой
+    /// `d`, поэтому эта проверка живёт в тесте баланса ниже.
     #[test]
     fn reactions_shape_and_free_residual() {
         let data = Data::stage_one().expect("данные первого опыта");
@@ -267,11 +263,11 @@ mod tests {
         assert_eq!(mask.free.len() + mask.fixed.len(), grid.n_dofs());
     }
 
-    /// Balance of transverse forces for an arbitrary vector `d`.
+    /// Баланс поперечных сил для произвольного вектора `d`.
     ///
-    /// The sum of every `w` component of `r` equals
-    /// `∫ k_s w dΩ − ∫ q dΩ`. Bending does not enter the sum. The test
-    /// uses three vectors: zero, a flat lift, and a deterministic one.
+    /// Сумма всех компонент `w` у `r` равна
+    /// `∫ k_s w dΩ − ∫ q dΩ`. Изгиб в сумму не входит. Тест
+    /// берёт три вектора: нулевой, плоский подъём и детерминированный.
     #[test]
     fn lateral_balance_holds_for_arbitrary_vectors() {
         let data = Data::stage_one().expect("данные первого опыта");
@@ -332,10 +328,10 @@ mod tests {
         }
     }
 
-    /// For a zero `d` the sum of the `w` components of the reaction is `−∫ q dΩ`.
+    /// При нулевом `d` сумма компонент `w` реакции равна `−∫ q dΩ`.
     ///
-    /// This is a special case of the balance. The pillow contributes
-    /// nothing on a zero field, so only the load integral remains.
+    /// Это частный случай баланса. Подушка на нулевом поле ничего
+    /// не даёт, остаётся только интеграл нагрузки.
     #[test]
     fn zero_d_gives_minus_load_integral() {
         let data = Data::stage_one().expect("данные первого опыта");
@@ -364,9 +360,9 @@ mod tests {
         );
     }
 
-    /// For a flat lift `w = 1` the sum of the `w` components of the
-    /// reaction is `ks` times the pillow area minus `∫ q dΩ`. Bending
-    /// contributes nothing.
+    /// При плоском подъёме `w = 1` сумма компонент `w` реакции равна
+    /// `ks`, умноженному на площадь подушки, минус `∫ q dΩ`. Изгиб
+    /// вклада не даёт.
     #[test]
     fn flat_lift_gives_ks_area_minus_load() {
         let data = Data::stage_one().expect("данные первого опыта");
@@ -405,8 +401,8 @@ mod tests {
         );
     }
 
-    /// `total_lateral_force` sums the `w` components. The test uses a
-    /// vector with a known sum.
+    /// `total_lateral_force` суммирует компоненты `w`. Тест берёт
+    /// вектор с известной суммой.
     #[test]
     fn total_lateral_force_picks_w_components() {
         let v = vec![1.0_f64, 10.0, 100.0, 1000.0, 2.0, 20.0, 200.0, 2000.0];
@@ -414,7 +410,7 @@ mod tests {
         assert!((total_lateral_force(&v) - 3.0).abs() < 1e-15);
     }
 
-    /// In the first experiment `load_integral` equals the patch area times `q`.
+    /// В первом опыте `load_integral` равен площади площадки, умноженной на `q`.
     #[test]
     fn load_integral_matches_patch_area_times_q() {
         let data = Data::stage_one().expect("данные первого опыта");
@@ -427,7 +423,7 @@ mod tests {
         assert!((integral - area * q_value).abs() < 1e-14);
     }
 
-    /// For a flat lift `w = 1`, `pillow_integral` equals `ks` times the area.
+    /// При плоском подъёме `w = 1` `pillow_integral` равен `ks`, умноженному на площадь.
     #[test]
     fn pillow_integral_matches_flat_lift() {
         let data = Data::stage_one().expect("данные первого опыта");
@@ -444,7 +440,7 @@ mod tests {
         assert!((integral - data.ks() * area).abs() < 1e-12);
     }
 
-    /// A wrong length of `d_full` or `f_full` is rejected.
+    /// Неверная длина `d_full` или `f_full` отвергается.
     #[test]
     fn wrong_lengths_are_rejected() {
         let data = Data::stage_one().expect("данные первого опыта");

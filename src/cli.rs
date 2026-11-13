@@ -1,8 +1,8 @@
-//! Command-line settings of the stage-one program.
+//! Параметры командной строки программы первого этапа.
 //!
-//! The program reads one input file. The result goes to the `--output` file,
-//! or to standard output when `--output` is absent. The number of worker
-//! threads is optional and defaults to the number of available CPU cores.
+//! Программа читает один входной файл. Результат идёт в файл `--output`
+//! или в стандартный вывод, если `--output` не задан. Число рабочих
+//! потоков необязательно и по умолчанию равно числу доступных ядер.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -17,28 +17,28 @@ const INPUT: &str = "input";
 const OUTPUT: &str = "output";
 const THREADS: &str = "threads";
 
-/// Settings of one run, as given on the command line.
+/// Параметры одного запуска, как они заданы в командной строке.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
-    /// Input file: a text problem or a `.pmf` grid.
+    /// Входной файл: текстовая постановка или сетка `.pmf`.
     pub input_path: PathBuf,
-    /// Result file: a text file (a `.pmf` path is rejected by the writer).
-    /// `None` means standard output.
+    /// Файл результата: текстовый (путь `.pmf` запись отклоняет).
+    /// `None` означает стандартный вывод.
     pub output_path: Option<PathBuf>,
-    /// Number of worker threads, at least 1.
+    /// Число рабочих потоков, не меньше 1.
     pub threads: usize,
 }
 
 impl Config {
-    /// Parses process arguments with `clap`.
+    /// Разбирает аргументы процесса через `clap`.
     ///
-    /// The iterator must start with the executable name, as [`std::env::args`] does.
-    /// `--help` and `--version` print their text and end the process with success.
+    /// Итератор начинается с имени программы, как у [`std::env::args`].
+    /// `--help` и `--version` печатают свой текст и завершают процесс без ошибки.
     ///
     /// # Errors
     ///
-    /// Returns [`ProjectError::InvalidArgs`] for a missing, repeated or unknown
-    /// option and for a thread count that is not a positive integer.
+    /// Возвращает [`ProjectError::InvalidArgs`], если параметр пропущен, повторён
+    /// или неизвестен, и если число потоков не является положительным целым.
     pub fn from_args<I, S>(args: I) -> ProjectResult<Self>
     where
         I: IntoIterator<Item = S>,
@@ -65,10 +65,10 @@ impl Config {
     }
 }
 
-/// The `clap` description of the command line.
+/// Описание командной строки для `clap`.
 fn command() -> Command {
     Command::new("plate-bending")
-        .about("Static plate bending (stage one)")
+        .about("Статический изгиб пластины (первый этап)")
         .version(env!("CARGO_PKG_VERSION"))
         .arg(
             Arg::new(INPUT)
@@ -76,25 +76,25 @@ fn command() -> Command {
                 .value_name("PATH")
                 .required(true)
                 .value_parser(value_parser!(PathBuf))
-                .help("Input file: a text problem or a .pmf grid"),
+                .help("Входной файл: текстовая постановка или сетка .pmf"),
         )
         .arg(
             Arg::new(OUTPUT)
                 .long(OUTPUT)
                 .value_name("PATH")
                 .value_parser(value_parser!(PathBuf))
-                .help("Result file, a text file, not .pmf [default: standard output]"),
+                .help("Файл результата, текстовый, не .pmf [по умолчанию: стандартный вывод]"),
         )
         .arg(
             Arg::new(THREADS)
                 .long(THREADS)
                 .value_name("N")
                 .value_parser(value_parser!(u64).range(1..))
-                .help("Number of worker threads [default: available cores]"),
+                .help("Число рабочих потоков [по умолчанию: доступные ядра]"),
         )
 }
 
-/// The input path; `clap` has already checked that it is present.
+/// Путь входа; `clap` уже проверил, что он задан.
 fn input_path(matches: &clap::ArgMatches) -> ProjectResult<PathBuf> {
     matches
         .get_one::<PathBuf>(INPUT)
@@ -102,7 +102,7 @@ fn input_path(matches: &clap::ArgMatches) -> ProjectResult<PathBuf> {
         .ok_or_else(|| ProjectError::InvalidArgs(format!("missing --{INPUT}")))
 }
 
-/// The requested thread count, or the number of available cores.
+/// Запрошенное число потоков или число доступных ядер.
 fn threads(matches: &clap::ArgMatches) -> ProjectResult<usize> {
     match matches.get_one::<u64>(THREADS) {
         Some(&count) => usize::try_from(count)

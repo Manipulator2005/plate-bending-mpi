@@ -1,12 +1,12 @@
-//! Reduced system on the free degrees of freedom: `K_ff x` and the right-hand side.
+//! Укороченная система на свободных степенях свободы: `K_ff x` и правая часть.
 //!
-//! - [`apply_free`] — apply `K_ff` to a short vector;
-//! - [`reduced_rhs`] — assemble the right-hand side `f_f − K_fc d_c`;
-//! - [`free_diagonal`] — take the free part of the full diagonal.
+//! - [`apply_free`] — применить `K_ff` к короткому вектору;
+//! - [`reduced_rhs`] — собрать правую часть `f_f − K_fc d_c`;
+//! - [`free_diagonal`] — взять свободную часть полной диагонали.
 //!
-//! A short vector is expanded to the full one through [`BoundaryMask::expand`]
-//! (free values from `x`, fixed values from `dc`). [`apply_k`] acts on that
-//! full vector, and [`BoundaryMask::restrict`] keeps only the free components.
+//! Короткий вектор раскладывается в полный через [`BoundaryMask::expand`]
+//! (свободные значения из `x`, закреплённые из `dc`). [`apply_k`] действует
+//! на этот полный вектор, а [`BoundaryMask::restrict`] оставляет только свободные компоненты.
 use crate::ElementalFormsOfLoadAndSupport::bc::BoundaryMask;
 use crate::data::Patch;
 use crate::errors::{ProjectError, ProjectResult};
@@ -15,29 +15,28 @@ use crate::ElementalFormsOfLoadAndSupport::operator::{apply_k, apply_k_diagonal}
 
 /// apply_free(grid, d, nu, ks, pillow, mask, x_short, out, nthreads) -> Result<(), ProjectError>
 ///
-/// Apply the free-block stiffness `K_ff` to a short vector.
+/// Применить жёсткость свободного блока `K_ff` к короткому вектору.
 ///
 /// # Arguments
-/// - `grid`: Tensor grid.
-/// - `d`: Flexural rigidity.
-/// - `nu`: Poisson ratio.
-/// - `ks`: Pillow coefficient.
-/// - `pillow`: Rectangle of the pillow.
-/// - `mask`: Hinge split into free and fixed numbers.
-/// - `x_short`: Unknowns on `mask.free`, in that order.
-/// - `out`: Product `K_ff x_short`, the same length as `x_short`.
-/// - `nthreads`: Number of Rayon chunks. Must be at least 1.
+/// - `grid`: тензорная сетка.
+/// - `d`: изгибная жёсткость.
+/// - `nu`: коэффициент Пуассона.
+/// - `ks`: коэффициент подушки.
+/// - `pillow`: прямоугольник подушки.
+/// - `mask`: разбиение шарнира на свободные и закреплённые номера.
+/// - `x_short`: неизвестные на `mask.free`, в этом порядке.
+/// - `out`: произведение `K_ff x_short`, той же длины, что `x_short`.
+/// - `nthreads`: число кусков Rayon. Не меньше 1.
 ///
 /// # Description
-/// The short vector is expanded to the full grid with zeros on the
-/// fixed numbers, including when `mask.dc` is not zero. `apply_k` then
-/// multiplies by the full stiffness, and only the free components are
-/// copied back. The term `K_fc d_c` is left to `reduced_rhs`, so it is
-/// not applied here.
+/// Короткий вектор раскладывается на всю сетку с нулями на закреплённых
+/// номерах, даже если `mask.dc` не нулевой. Затем `apply_k` умножает на
+/// полную жёсткость, и обратно копируются только свободные компоненты.
+/// Слагаемое `K_fc d_c` остаётся `reduced_rhs` и здесь не применяется.
 ///
 /// # Returns
-/// - `()`: `out` holds the free components of `K u`. An error is
-///   returned when `x_short` or `out` does not match `mask.free`.
+/// - `()`: в `out` лежат свободные компоненты `K u`. Ошибка возвращается,
+///   если `x_short` или `out` не совпадает с `mask.free`.
 ///
 /// # Example
 /// ```
@@ -104,19 +103,19 @@ pub fn apply_free(
     Ok(())
 }
 
-/// Assemble the right-hand side of the reduced system `K_ff d_f = b_short`.
+/// Собрать правую часть укороченной системы `K_ff d_f = b_short`.
 ///
-/// The right-hand side is `f_f − K_fc d_c`. The subtraction does not store
-/// the rectangular matrix `K_fc`:
+/// Правая часть равна `f_f − K_fc d_c`. Вычитание не хранит
+/// прямоугольную матрицу `K_fc`:
 ///
-/// 1. Build a full vector `u_full`: zeros on free numbers, `dc` on fixed ones.
-/// 2. Compute `K u_full`. On the free numbers this is `K_fc dc`.
-/// 3. Subtract the result from `f_full` and keep the free components.
+/// 1. Строится полный вектор `u_full`: нули на свободных номерах, `dc` на закреплённых.
+/// 2. Считается `K u_full`. На свободных номерах это `K_fc dc`.
+/// 3. Результат вычитается из `f_full`, и остаются свободные компоненты.
 ///
-/// In the basic case every `dc` is zero, so `b_short` matches `f_f` up to
-/// a round-off zero. A nonzero boundary trace makes the subtraction real.
+/// В базовом случае каждый `dc` равен нулю, поэтому `b_short` совпадает с `f_f`
+/// с точностью до машинного нуля. Ненулевой след на границе делает вычитание настоящим.
 ///
-/// Returns an error when `f_full.len()` is not `grid.n_dofs()`.
+/// Ошибка возвращается, если `f_full.len()` не равно `grid.n_dofs()`.
 pub fn reduced_rhs(
     grid: &Grid,
     d: f64,
@@ -149,12 +148,12 @@ pub fn reduced_rhs(
     mask.restrict(&b_full)
 }
 
-/// Copy the free components out of the full diagonal of `K`.
+/// Скопировать свободные компоненты из полной диагонали `K`.
 ///
-/// The diagonal is the simplest preconditioner. Every entry must be
-/// strictly positive, otherwise the preconditioner divides by zero.
+/// Диагональ — простейший предобусловливатель. Каждое значение должно быть
+/// строго положительным, иначе предобусловливатель делит на нуль.
 ///
-/// Returns an error when `diag_full.len()` is not `grid.n_dofs()`.
+/// Ошибка возвращается, если `diag_full.len()` не равно `grid.n_dofs()`.
 pub fn free_diagonal(
     grid: &Grid,
     d: f64,
@@ -185,14 +184,14 @@ mod tests {
         out
     }
     
-    /// Helper: a short vector of deterministic values.
+    /// Вспомогательное: короткий вектор детерминированных значений.
     fn short_vector(n: usize) -> Vec<f64> {
         (0..n).map(|i| ((i as f64) * 0.23).sin()).collect()
     }
 
-    /// `apply_free` is linear in its argument.
+    /// `apply_free` линеен по своему аргументу.
     ///
-    /// Compare `K_ff (α u + β v)` with `α K_ff u + β K_ff v`.
+    /// Сравниваются `K_ff (α u + β v)` и `α K_ff u + β K_ff v`.
     #[test]
     fn apply_free_is_linear() {
         let data = Data::stage_one().unwrap();
@@ -221,7 +220,7 @@ mod tests {
         }
     }
 
-    /// `apply_free` is symmetric: `u^T K_ff v = v^T K_ff u`.
+    /// `apply_free` симметричен: `u^T K_ff v = v^T K_ff u`.
     #[test]
     fn apply_free_is_symmetric() {
         let data = Data::stage_one().unwrap();
@@ -244,7 +243,7 @@ mod tests {
         );
     }
 
-    /// A zero vector produces a zero result.
+    /// Нулевой вектор даёт нулевой результат.
     /// `apply_free(0) == 0`.
     #[test]
     fn apply_free_of_zero_is_zero() {
@@ -257,7 +256,7 @@ mod tests {
         assert!(result.iter().all(|v| v.abs() < 1e-15));
     }
 
-    /// With `dc = 0`, `reduced_rhs` matches `f` on the free numbers.
+    /// При `dc = 0` `reduced_rhs` совпадает с `f` на свободных номерах.
     #[test]
     fn reduced_rhs_with_zero_dc_equals_f_on_free() {
         let data = Data::stage_one().unwrap();
@@ -289,9 +288,9 @@ mod tests {
         }
     }
 
-    /// A nonzero `dc` subtracts `K_fc dc`.
-    /// `reduced_rhs` then differs from `f_f`, and the difference matches
-    /// a manual `apply_k` on the full vector that holds `dc`.
+    /// Ненулевой `dc` вычитает `K_fc dc`.
+    /// Тогда `reduced_rhs` отличается от `f_f`, и разность совпадает
+    /// с ручным `apply_k` на полном векторе, в котором лежит `dc`.
     #[test]
     fn reduced_rhs_with_nonzero_dc_subtracts_kfc_dc() {
         use crate::ElementalFormsOfLoadAndSupport::bc::hinge_mask_with_trace;
@@ -357,7 +356,7 @@ mod tests {
         );
     }
 
-    /// The diagonal of `K_ff` is strictly positive in every component.
+    /// Диагональ `K_ff` строго положительна в каждой компоненте.
     #[test]
     fn free_diagonal_is_positive() {
         let data = Data::stage_one().unwrap();
@@ -381,7 +380,7 @@ mod tests {
         }
     }
 
-    /// The diagonal of `K_ff` matches the free entries of the full diagonal.
+    /// Диагональ `K_ff` совпадает со свободными элементами полной диагонали.
     #[test]
     fn free_diagonal_matches_full_diagonal_on_free() {
         use crate::ElementalFormsOfLoadAndSupport::operator::apply_k_diagonal;
@@ -423,10 +422,10 @@ mod tests {
         }
     }
 
-    /// Reciprocity in the short system:
+    /// Взаимность в короткой системе:
     /// `u^T (K_ff v) = v^T (K_ff u)`.
     ///
-    /// This checks that `apply_free` and `reduced_rhs` agree in the basic case.
+    /// Проверка, что `apply_free` и `reduced_rhs` согласованы в базовом случае.
     #[test]
     fn free_operator_reciprocity() {
         let data = Data::stage_one().unwrap();
@@ -486,7 +485,7 @@ mod tests {
         assert_eq!(b2.len(), mask.free.len());
     }
 
-    /// A short vector of the wrong length is rejected.
+    /// Короткий вектор неверной длины отвергается.
     #[test]
     fn wrong_lengths_are_rejected() {
         let data = Data::stage_one().unwrap();

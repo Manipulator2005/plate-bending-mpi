@@ -1,12 +1,12 @@
-//! Rectangular tensor grid.
+//! Прямоугольная тензорная сетка.
 //!
-//! The module stores increasing `x` and `y` lines and reports element sizes,
-//! the node count and the global numbers of the four degrees of freedom.
+//! Модуль хранит возрастающие линии `x` и `y` и сообщает размеры элементов,
+//! число узлов и глобальные номера четырёх степеней свободы.
 
 use crate::errors::ProjectError;
 use crate::errors::ProjectResult;
 
-/// Rectangular tensor grid. Lines start at 0 and increase strictly.
+/// Прямоугольная тензорная сетка. Линии начинаются в нуле и строго возрастают.
 #[derive(Debug, Clone)]
 pub struct Grid {
     x: Vec<f64>,
@@ -23,48 +23,48 @@ impl Grid {
         })
     }
 
-    /// number of rectangles on x axis
+    /// Число прямоугольников вдоль оси x.
     pub fn n_x(&self) -> usize {
         self.x.len() - 1
     }
 
-    /// number of rectangles on y axis
+    /// Число прямоугольников вдоль оси y.
     pub fn n_y(&self) -> usize {
         self.y.len() - 1
     }
 
-    /// total number of nodes
+    /// Общее число узлов.
     pub fn n_nodes(&self) -> usize {
         self.x.len() * self.y.len()
     }
 
-    /// number of unknown elements in the system
-    /// (w, w_x, w_y, w_xy in each node)
+    /// Число неизвестных в системе
+    /// (`w`, `w_x`, `w_y`, `w_xy` в каждом узле).
     pub fn n_dofs(&self) -> usize {
         4 * self.n_nodes()
     }
 
-    /// the same as L_x (length of the grid along x)
+    /// То же, что \(L_x\): длина сетки вдоль x.
     pub fn lx(&self) -> f64 {
         self.x[self.x.len() - 1]
     }
 
-    /// the same as L_y (length of the grid along y)
+    /// То же, что \(L_y\): длина сетки вдоль y.
     pub fn ly(&self) -> f64 {
         self.y[self.y.len() - 1]
     }
 
-    /// Get x lines from Grid
+    /// Линии сетки по x.
     pub fn x_lines(&self) -> &[f64] {
         &self.x
     }
 
-    /// Get y lines from Grid
+    /// Линии сетки по y.
     pub fn y_lines(&self) -> &[f64] {
         &self.y
     }
 
-    /// Width of rectangle `i` along x.
+    /// Ширина прямоугольника `i` вдоль x.
     pub fn h_xi(&self, i: usize) -> ProjectResult<f64> {
         if i >= self.n_x() {
             return Err(ProjectError::OutOfBounds(format!(
@@ -75,7 +75,7 @@ impl Grid {
         Ok(self.x[i + 1] - self.x[i])
     }
 
-    /// Height of rectangle `j` along y.
+    /// Высота прямоугольника `j` вдоль y.
     pub fn h_yi(&self, j: usize) -> ProjectResult<f64> {
         if j >= self.n_y() {
             return Err(ProjectError::OutOfBounds(format!(
@@ -86,13 +86,13 @@ impl Grid {
         Ok(self.y[j + 1] - self.y[j])
     }
 
-    /// Flat node number of grid point `(i, j)`.
-    /// Example: | 6 7 8 | <_ 2  
-    ///          | 3 4 5 | <- 1
-    ///          | 0 1 2 | <- 0
-    ///            ^ ^ ^
-    ///            | | |
-    ///            0 1 2
+    /// Плоский номер узла в точке сетки `(i, j)`.
+    /// Пример: | 6 7 8 | <_ 2
+    ///         | 3 4 5 | <- 1
+    ///         | 0 1 2 | <- 0
+    ///           ^ ^ ^
+    ///           | | |
+    ///           0 1 2
     pub fn node(&self, i: usize, j: usize) -> ProjectResult<usize> {
         if i >= self.x.len() || j >= self.y.len() {
             return Err(ProjectError::OutOfBounds(format!(
@@ -102,16 +102,16 @@ impl Grid {
         Ok(i + self.x.len() * j)
     }
 
-    /// Global indices of \(w, w_x, w_y, w_{xy}\) at node `(i, j)`.
+    /// Глобальные номера \(w, w_x, w_y, w_{xy}\) в узле `(i, j)`.
     pub fn node_dofs(&self, i: usize, j: usize) -> ProjectResult<[usize; 4]> {
         let base = 4 * self.node(i, j)?;
         Ok([base, base + 1, base + 2, base + 3])
     }
 
-    /// Sixteen global indices of rectangle `(i, j)`.
+    /// Шестнадцать глобальных номеров прямоугольника `(i, j)`.
     ///
-    /// Corners run counter-clockwise from the lower left. Inside each corner
-    /// the order is \(w, w_x, w_y, w_{xy}\).
+    /// Углы обходятся против часовой стрелки от левого нижнего. Внутри угла
+    /// порядок \(w, w_x, w_y, w_{xy}\).
     pub fn element_dofs(&self, i: usize, j: usize) -> ProjectResult<[usize; 16]> {
         if i >= self.n_x() || j >= self.n_y() {
             return Err(ProjectError::OutOfBounds(format!(
@@ -131,7 +131,7 @@ impl Grid {
     }
 }
 
-/// Check if the lines are valid: at least two, finite, start at 0, strictly increasing.
+/// Проверить линии: не меньше двух, конечные, начинаются в нуле, строго возрастают.
 fn check_lines(line: &[f64], axis: &str) -> ProjectResult<()> {
     if line.len() < 2 {
         return Err(ProjectError::InvalidArgs(format!(

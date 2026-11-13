@@ -1,15 +1,15 @@
-//! Load, pillow, hinge and assembly of the stage-one system.
+//! Нагрузка, подушка, шарнир и сборка системы первого этапа.
 //!
-//! The module turns patches and boundary conditions into vectors and into
-//! the action of the full stiffness, then leaves the solver only the free numbers.
+//! Модуль превращает площадки и граничные условия в векторы и в действие
+//! полной жёсткости, а решателю оставляет только свободные номера.
 //!
-//! - [`bc`] — hinge mask: free and fixed numbers;
-//! - [`load`] — right-hand side from the transverse pressure;
-//! - [`support`] — stiffness of the elastic pillow;
-//! - [`operator`] — full stiffness, bending together with the pillow;
-//! - [`parallel`] — element assembly without races between threads;
-//! - [`free`] — reduced system on the free numbers;
-//! - [`reactions`] — support reactions and transverse force balance.
+//! - [`bc`] — маска шарнира: свободные и закреплённые номера;
+//! - [`load`] — правая часть от поперечного давления;
+//! - [`support`] — жёсткость упругой подушки;
+//! - [`operator`] — полная жёсткость, изгиб вместе с подушкой;
+//! - [`parallel`] — сборка по элементам без гонок между потоками;
+//! - [`free`] — укороченная система на свободных номерах;
+//! - [`reactions`] — реакции опор и баланс поперечных сил.
 
 pub mod bc;
 pub mod free;

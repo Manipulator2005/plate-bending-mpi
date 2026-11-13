@@ -1,7 +1,7 @@
-//! Bending stiffness of a rectangle and its action on the plate.
+//! Изгибная жёсткость прямоугольника и её действие на пластину.
 //!
-//! The module builds one element matrix by integrating basis curvatures
-//! and applies the same form to every rectangle of the grid.
+//! Модуль строит матрицу одного элемента, интегрируя кривизны базиса,
+//! и применяет ту же форму к каждому прямоугольнику сетки.
 
 use crate::BfsAndGeometry::bfs::{GAUSS_POINTS, GAUSS_WEIGHTS, basis_at};
 use crate::errors::ProjectError;
@@ -10,10 +10,10 @@ use crate::grid::Grid;
 use crate::ReductionAndSolution::reduction::chunk_idx;
 use rayon::prelude::*;
 
-/// Local 16 by 16 matrix of one rectangle.
+/// Локальная матрица 16 на 16 одного прямоугольника.
 pub type LocalMatrix = [[f64; 16]; 16];
 
-/// Material matrix `Q` acting on `(w_xx, w_yy, 2 w_xy)`.
+/// Матрица материала `Q`, действующая на `(w_xx, w_yy, 2 w_xy)`.
 pub fn material(flexural: f64, nu: f64) -> [[f64; 3]; 3] {
     [
         [flexural, flexural * nu, 0.0],
@@ -41,23 +41,23 @@ fn check_material(flexural: f64, nu: f64) -> ProjectResult<()> {
 
 /// bending_matrix(hx, hy, flexural, nu) -> Result<(LocalMatrix, \[f64; 16\]), ProjectError>
 ///
-/// Bending stiffness of one rectangle and its diagonal.
+/// Изгибная жёсткость одного прямоугольника и её диагональ.
 ///
 /// # Arguments
-/// - `hx`: Element width. Must be finite and positive.
-/// - `hy`: Element height. Must be finite and positive.
-/// - `flexural`: Flexural rigidity `D`. Must be positive.
-/// - `nu`: Poisson ratio. Must lie in `(-1, 1/2)`.
+/// - `hx`: ширина элемента. Конечная и положительная.
+/// - `hy`: высота элемента. Конечная и положительная.
+/// - `flexural`: изгибная жёсткость `D`. Положительная.
+/// - `nu`: коэффициент Пуассона. Лежит в `(-1, 1/2)`.
 ///
 /// # Description
-/// The matrix is the integral of `b(z)^T Q b(u)` over the rectangle.
-/// `Q` is built from `D` and `nu`. Integration uses the four-point
-/// Gauss rule in each direction. The matrix is symmetric. Its diagonal
-/// is returned separately for the Jacobi preconditioner.
+/// Матрица — интеграл `b(z)^T Q b(u)` по прямоугольнику.
+/// `Q` собирается из `D` и `nu`. Интегрирование — квадратура Гаусса
+/// по четырём узлам в каждом направлении. Матрица симметрична. Диагональ
+/// возвращается отдельно для предобусловливателя Якоби.
 ///
 /// # Returns
-/// - `LocalMatrix`: Element matrix, 16 by 16.
-/// - `[f64; 16]`: Its diagonal.
+/// - `LocalMatrix`: матрица элемента, 16 на 16.
+/// - `[f64; 16]`: её диагональ.
 ///
 /// # Example
 /// ```
@@ -98,23 +98,23 @@ pub fn bending_matrix(
 
 /// element_bending_action(hx, hy, flexural, nu, u) -> Result<\[f64; 16\], ProjectError>
 ///
-/// Bending force of one rectangle, without storing the element matrix.
+/// Изгибная сила одного прямоугольника без хранения матрицы элемента.
 ///
 /// # Arguments
-/// - `hx`: Element width. Must be finite and positive.
-/// - `hy`: Element height. Must be finite and positive.
-/// - `flexural`: Flexural rigidity `D`. Must be positive.
-/// - `nu`: Poisson ratio. Must lie in `(-1, 1/2)`.
-/// - `u`: Sixteen degrees of freedom of the rectangle.
+/// - `hx`: ширина элемента. Конечная и положительная.
+/// - `hy`: высота элемента. Конечная и положительная.
+/// - `flexural`: изгибная жёсткость `D`. Положительная.
+/// - `nu`: коэффициент Пуассона. Лежит в `(-1, 1/2)`.
+/// - `u`: шестнадцать степеней свободы прямоугольника.
 ///
 /// # Description
-/// At each Gauss point the curvature of `u` is multiplied by `Q`.
-/// The result is tested against every basis curvature and accumulated
-/// with the Gauss weight and the element area. The product is the same
-/// as `bending_matrix * u`.
+/// В каждой точке Гаусса кривизна `u` умножается на `Q`.
+/// Результат сворачивается с каждой кривизной базиса и накапливается
+/// с весом Гаусса и площадью элемента. Произведение совпадает с
+/// `bending_matrix * u`.
 ///
 /// # Returns
-/// - `[f64; 16]`: Element force in the local degree-of-freedom order.
+/// - `[f64; 16]`: сила элемента в локальном порядке степеней свободы.
 ///
 /// # Example
 /// ```
@@ -197,25 +197,24 @@ where
 
 /// bending_action(grid, flexural, nu, u, v, nthreads) -> Result<(), ProjectError>
 ///
-/// Add the plate bending stiffness applied to `u` into `v`.
+/// Прибавить к `v` действие изгибной жёсткости пластины на `u`.
 ///
 /// # Arguments
-/// - `grid`: Tensor grid of rectangles.
-/// - `flexural`: Flexural rigidity `D`. Must be positive.
-/// - `nu`: Poisson ratio. Must lie in `(-1, 1/2)`.
-/// - `u`: Global displacement, length `grid.n_dofs()`.
-/// - `v`: Global force. The element forces are added to it.
-/// - `nthreads`: Number of Rayon chunks. Must be at least 1.
+/// - `grid`: тензорная сетка прямоугольников.
+/// - `flexural`: изгибная жёсткость `D`. Положительная.
+/// - `nu`: коэффициент Пуассона. Лежит в `(-1, 1/2)`.
+/// - `u`: глобальный прогиб длины `grid.n_dofs()`.
+/// - `v`: глобальная сила. Силы элементов прибавляются к ней.
+/// - `nthreads`: число кусков Rayon. Не меньше 1.
 ///
 /// # Description
-/// Every rectangle is visited once. Its sixteen degrees of freedom are
-/// read from `u`, the element force is computed by Gauss integration,
-/// and that force is added to the same global numbers in `v`. The
-/// caller clears `v` when a product `K u` is required from scratch.
+/// Каждый прямоугольник посещается один раз. Его шестнадцать степеней
+/// свободы читаются из `u`, сила элемента считается квадратурой Гаусса
+/// и прибавляется к тем же глобальным номерам в `v`. Вызывающий обнуляет
+/// `v`, если нужно произведение `K u` с нуля.
 ///
 /// # Returns
-/// - `()`: `v` has been updated. An error is returned when a length or
-///   a material value is not admissible.
+/// - `()`: `v` обновлён. Ошибка возвращается, если длина или материал недопустимы.
 ///
 /// # Example
 /// ```

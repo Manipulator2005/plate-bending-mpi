@@ -1,12 +1,12 @@
-//! Hermite polynomials and the 16 Bogner–Fox–Schmit functions.
+//! Многочлены Эрмита и 16 функций Богонера–Фокса–Шмита.
 //!
-//! The module defines the basis of one rectangle: value, slopes and curvature
-//! at a point of the reference square. Bending and moments use these values as they are.
+//! Модуль задаёт базис одного прямоугольника: значение, наклоны и кривизну
+//! в точке эталонного квадрата. Изгиб и моменты берут эти величины как есть.
 
 use crate::errors::ProjectError;
 use crate::errors::ProjectResult;
 
-/// Gauss–Legendre nodes on \[0, 1\], computed in advance.
+/// Узлы Гаусса–Лежандра на \[0, 1\], посчитанные заранее.
 pub const GAUSS_POINTS: [f64; 4] = [
     0.069_431_844_202_973_71,
     0.330_009_478_207_571_87,
@@ -14,7 +14,7 @@ pub const GAUSS_POINTS: [f64; 4] = [
     0.930_568_155_797_026_3,
 ];
 
-/// Gauss–Legendre weights on \[0, 1\], computed in advance.
+/// Веса Гаусса–Лежандра на \[0, 1\], посчитанные заранее.
 pub const GAUSS_WEIGHTS: [f64; 4] = [
     0.173_927_422_568_726_93,
     0.326_072_577_431_273_07,
@@ -22,14 +22,14 @@ pub const GAUSS_WEIGHTS: [f64; 4] = [
     0.173_927_422_568_726_93,
 ];
 
-/// Number of quadrature nodes in one direction.
-/// It matches the length of [`GAUSS_POINTS`] and [`GAUSS_WEIGHTS`].
+/// Число узлов квадратуры в одном направлении.
+/// Совпадает с длиной [`GAUSS_POINTS`] и [`GAUSS_WEIGHTS`].
 pub const N_GAUSS: usize = GAUSS_POINTS.len();
 
-/// Corners of the reference square in a fixed order.
+/// Углы эталонного квадрата в фиксированном порядке.
 pub const CORNERS: [(usize, usize); 4] = [(0, 0), (1, 0), (1, 1), (0, 1)];
 
-/// Cubic Hermite polynomials.
+/// Кубические многочлены Эрмита.
 #[derive(Debug, Clone, Copy)]
 pub struct Hermite {
     pub h: [f64; 2],
@@ -40,31 +40,31 @@ pub struct Hermite {
     pub dd_g: [f64; 2],
 }
 
-/// Basis functions and their derivatives.
+/// Базисные функции и их производные.
 #[derive(Debug, Clone, Copy)]
 pub struct Basis {
     pub n: [f64; 16],
     pub nx: [f64; 16],
     pub ny: [f64; 16],
-    /// Curvature row `(N_xx, N_yy, 2 N_xy)`.
+    /// Строка кривизны `(N_xx, N_yy, 2 N_xy)`.
     pub b: [[f64; 3]; 16],
 }
 
 /// hermite(t: f64) -> Hermite
 ///
-/// Cubic Hermite polynomials and their first and second derivatives.
+/// Кубические многочлены Эрмита и их первые и вторые производные.
 ///
 /// # Arguments
-/// - `t`: Coordinate on the reference interval from 0 to 1.
+/// - `t`: координата на эталонном отрезке от 0 до 1.
 ///
 /// # Description
-/// One direction of the Bogner–Fox–Schmit rectangle is a product of these
-/// polynomials. `h` carries the function value at an end of the interval
-/// and `g` carries the slope. The derivatives are taken with respect to
-/// the reference coordinate, before scaling by the element width.
+/// Одно направление прямоугольника Богонера–Фокса–Шмита — произведение этих
+/// многочленов. `h` несёт значение функции на конце отрезка, `g` несёт
+/// наклон. Производные берутся по эталонной координате, до масштабирования
+/// шириной элемента.
 ///
 /// # Returns
-/// - `Hermite`: Values and derivatives of `H` and `G` at `t`.
+/// - `Hermite`: значения и производные `H` и `G` в точке `t`.
 ///
 /// # Example
 /// ```
@@ -87,8 +87,8 @@ pub fn hermite(t: f64) -> Hermite {
     }
 }
 
-/// One-axis factor of a BFS function: value, first derivative and second derivative.
-/// `slope = true` selects `h G` instead of `H`.
+/// Множитель функции BFS по одной оси: значение, первая и вторая производные.
+/// `slope = true` выбирает `h G` вместо `H`.
 fn axis_factor(p: &Hermite, end: usize, slope: bool, h: f64) -> [f64; 3] {
     if slope {
         [h * p.g[end], p.d_g[end], p.dd_g[end] / h]
@@ -99,23 +99,23 @@ fn axis_factor(p: &Hermite, end: usize, slope: bool, h: f64) -> [f64; 3] {
 
 /// basis_at(xi: f64, eta: f64, hx: f64, hy: f64) -> Result<Basis, ProjectError>
 ///
-/// Sixteen Bogner–Fox–Schmit functions of one rectangle.
+/// Шестнадцать функций Богонера–Фокса–Шмита одного прямоугольника.
 ///
 /// # Arguments
-/// - `xi`: Reference coordinate along `x`, from 0 to 1.
-/// - `eta`: Reference coordinate along `y`, from 0 to 1.
-/// - `hx`: Element width. Must be finite and positive.
-/// - `hy`: Element height. Must be finite and positive.
+/// - `xi`: эталонная координата вдоль `x`, от 0 до 1.
+/// - `eta`: эталонная координата вдоль `y`, от 0 до 1.
+/// - `hx`: ширина элемента. Конечная и положительная.
+/// - `hy`: высота элемента. Конечная и положительная.
 ///
 /// # Description
-/// Each corner stores `w`, `w_x`, `w_y` and `w_xy`, in that order.
-/// Corners run `(0,0)`, `(1,0)`, `(1,1)`, `(0,1)`. Physical derivatives
-/// are scaled by `hx` and `hy`, so a slope degree of freedom is a true
-/// derivative and not a reference derivative. The curvature row is
+/// В каждом углу хранятся `w`, `w_x`, `w_y` и `w_xy`, в этом порядке.
+/// Углы идут `(0,0)`, `(1,0)`, `(1,1)`, `(0,1)`. Физические производные
+/// масштабируются на `hx` и `hy`, поэтому степень свободы наклона — настоящая
+/// производная, а не эталонная. Строка кривизны —
 /// `(N_xx, N_yy, 2 N_xy)`.
 ///
 /// # Returns
-/// - `Basis`: Values `n`, derivatives `nx` and `ny`, and curvature `b`.
+/// - `Basis`: значения `n`, производные `nx` и `ny` и кривизна `b`.
 ///
 /// # Example
 /// ```
@@ -195,7 +195,7 @@ mod tests {
         }
     }
 
-    /// Nodal values `w`, `w_x`, `w_y`, `w_xy` of `f` at the corners of one rectangle.
+    /// Узловые значения `w`, `w_x`, `w_y`, `w_xy` функции `f` в углах одного прямоугольника.
     fn nodal(f: &dyn Fn(f64, f64) -> [f64; 4], x0: f64, y0: f64, hx: f64, hy: f64) -> [f64; 16] {
         let mut d = [0.0; 16];
         for (k, (a, b)) in CORNERS.into_iter().enumerate() {
@@ -205,7 +205,7 @@ mod tests {
         d
     }
 
-    /// `(w, w_x, w_y, w_xy, w_xx, w_yy)` of the BFS field at one point.
+    /// `(w, w_x, w_y, w_xy, w_xx, w_yy)` поля BFS в одной точке.
     fn field(d: &[f64; 16], xi: f64, eta: f64, hx: f64, hy: f64) -> [f64; 6] {
         let bs = basis_at(xi, eta, hx, hy).unwrap();
         let mut out = [0.0; 6];
@@ -242,7 +242,7 @@ mod tests {
         }
     }
 
-    /// `p = x^3 y^2 − 2 x^2 y^3 + x y + x + 1` and the derivatives
+    /// `p = x^3 y^2 − 2 x^2 y^3 + x y + x + 1` и производные
     /// `(p, p_x, p_y, p_xy, p_xx, p_yy)`.
     fn bicubic(x: f64, y: f64) -> [f64; 6] {
         [
@@ -255,7 +255,7 @@ mod tests {
         ]
     }
 
-    /// Nodal unknowns of the polynomial `p`: `(p, p_x, p_y, p_xy)`.
+    /// Узловые неизвестные многочлена `p`: `(p, p_x, p_y, p_xy)`.
     fn bicubic_dofs(x: f64, y: f64) -> [f64; 4] {
         let p = bicubic(x, y);
         [p[0], p[1], p[2], p[3]]
