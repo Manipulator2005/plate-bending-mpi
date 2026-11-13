@@ -1,8 +1,8 @@
-//! Text problem, PMF grid and the stage-one result file.
+//! Текстовая постановка, сетка PMF и файл результата первого этапа.
 //!
-//! `input` reads the problem and makes it dimensionless.
-//! `pmf` recovers the coordinate lines and `r3_material` from a grid file.
-//! `output` writes the stage-one result to its own text file or to standard output.
+//! `input` читает постановку и делает её безразмерной.
+//! `pmf` восстанавливает координатные линии и `r3_material` из файла сетки.
+//! `output` пишет результат первого этапа в отдельный текстовый файл или в стандартный вывод.
 
 use std::path::Path;
 
@@ -13,10 +13,10 @@ mod pmf;
 pub use input::{load_input, parse_input, save_input};
 pub use output::{StageOneResult, format_stage_one, save_stage_one, write_stage_one};
 
-/// Scales taken from the input before the problem is made dimensionless.
+/// Масштабы, взятые из входа до обезразмеривания постановки.
 ///
 /// \(L_0=\max(L_x,L_y)\), \(D_0=D\), \(m_0=\rho h\), \(W_0=1\).
-/// They are stored with the result and are not used again inside the solver.
+/// Они хранятся вместе с результатом и внутри решателя больше не используются.
 #[derive(Debug, Clone, Copy)]
 pub struct Scales {
     pub l0: f64,
@@ -25,7 +25,7 @@ pub struct Scales {
     pub w0: f64,
 }
 
-/// Dimensionless problem together with the scales of the original input.
+/// Безразмерная постановка вместе с масштабами исходного входа.
 #[derive(Debug, Clone)]
 pub struct FileInput {
     pub data: crate::data::Data,

@@ -1,12 +1,11 @@
 //! Полная жёсткость `K = K_bending + K_pillow`: действие и диагональ.
 //!
-//! Объединяет вклад изгиба (`crate::BfsAndGeometry::bending`) и подушки
-//! (`crate::ElementalFormsOfLoadAndSupport::support`) в одну операцию `apply_k`. Также собирает
-//! полную диагональ для предобусловливателя.
+//! Объединяет изгиб (`crate::BfsAndGeometry::bending`) и подушку
+//! (`crate::ElementalFormsOfLoadAndSupport::support`) в одной операции `apply_k`.
+//! Также собирает полную диагональ для предобусловливателя.
 //!
-//! `bending_action` и `support_action` только прибавляют к своему 
-//! вектору; `apply_k` и `apply_k_diagonal` сами обнуляют выходной 
-//! вектор перед сборкой.
+//! `bending_action` и `support_action` только прибавляют к своим векторам.
+//! `apply_k` и `apply_k_diagonal` обнуляют выходной вектор перед сборкой.
 
 use crate::BfsAndGeometry::bending::{bending_action, bending_diagonal};
 use crate::data::Patch;
@@ -14,18 +13,51 @@ use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
 use crate::ElementalFormsOfLoadAndSupport::support::{support_action, support_diagonal};
 
-/// Применить полную жёсткость `K = K_bending + K_pillow` к вектору `u`.
+/// apply_k(grid, d, nu, ks, pillow, u, v, nthreads) -> Result<(), ProjectError>
 ///
-/// Параметры:
-/// - `grid` — сетка;
-/// - `d` — изгибная жёсткость материала;
-/// - `nu` — коэффициент Пуассона;
-/// - `ks` — коэффициент подушки; при `ks = 0` подушка не участвует;
-/// - `pillow` — площадка подушки;
-/// - `u` — входной вектор длины `grid.n_dofs()`;
-/// - `v` — выходной вектор той же длины; перезаписывается.
+/// Применить полную жёсткость `K = K_bending + K_pillow` к `u`.
 ///
-/// Возвращает ошибку, если длина `u` или `v` не равна `grid.n_dofs()`.
+/// # Arguments
+/// - `grid`: тензорная сетка.
+/// - `d`: изгибная жёсткость.
+/// - `nu`: коэффициент Пуассона.
+/// - `ks`: коэффициент подушки. Нуль отключает подушку.
+/// - `pillow`: прямоугольник подушки.
+/// - `u`: глобальный прогиб длины `grid.n_dofs()`.
+/// - `v`: глобальная сила той же длины. Перезаписывается.
+/// - `nthreads`: число кусков Rayon. Не меньше 1.
+///
+/// # Description
+/// `v` обнуляется и затем получает произведение изгиба и произведение
+/// подушки. Оба произведения обходят каждый прямоугольник всей сетки.
+/// Это оператор статического решения до исключения шарнира.
+///
+/// # Returns
+/// - `()`: в `v` лежит `K u`. Ошибка возвращается, если длина вектора
+///   не совпадает с сеткой.
+///
+/// # Example
+/// ```
+/// use plate_bending::ElementalFormsOfLoadAndSupport::operator::apply_k;
+/// use plate_bending::data::Data;
+///
+/// let data = Data::stage_one().unwrap();
+/// let n = data.grid().n_dofs();
+/// let u = vec![0.0; n];
+/// let mut v = vec![1.0; n];
+/// apply_k(
+///     data.grid(),
+///     data.flexural(),
+///     data.nu(),
+///     data.ks(),
+///     data.pillow(),
+///     &u,
+///     &mut v,
+///     1,
+/// )
+/// .unwrap();
+/// assert!(v.iter().all(|value| *value == 0.0));
+/// ```
 pub fn apply_k(
     grid: &Grid,
     d: f64,
@@ -55,8 +87,8 @@ pub fn apply_k(
 
 /// Собрать полную диагональ `K = K_bending + K_pillow`.
 ///
-/// Диагональ нужна решателю как простейший предобусловливатель.
-/// Перезаписывает `diag`, а не прибавляет к нему.
+/// Решатель использует диагональ как простейший предобусловливатель.
+/// `diag` перезаписывается, а не наращивается.
 pub fn apply_k_diagonal(
     grid: &Grid,
     d: f64,

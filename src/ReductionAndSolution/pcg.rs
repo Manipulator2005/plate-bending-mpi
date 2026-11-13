@@ -1,23 +1,28 @@
+//! Предобусловленный метод сопряжённых градиентов.
+//!
+//! Модуль решает симметричную положительно определённую систему `A x = b`.
+//! Предобусловливатель и действие матрицы задаёт вызывающий.
+
 use crate::errors::ProjectError;
 use crate::errors::ProjectResult;
 use crate::ReductionAndSolution::reduction::{axpy, dot, norm};
 use rayon::prelude::*;
 
-/// Absolute part of the stopping test for dimensionless checks.
+/// Абсолютная часть критерия остановки для безразмерных проверок.
 const ABS_TOL: f64 = 1e-10;
-/// Relative part of the stopping test, multiplied by `||b||`.
+/// Относительная часть критерия остановки, умножается на `||b||`.
 const REL_TOL: f64 = 1e-8;
-/// Iteration limit for conjugate gradients. Reaching it is a failure.
+/// Предел итераций метода сопряжённых градиентов. Его достижение — отказ.
 const MAX_ITER: usize = 10_000;
-/// `p'Ap` at or below `64 eps ||p|| ||Ap||` is treated as a numerical breakdown.
-/// The same factor appears in the FGMRES direction test.
+/// `p'Ap` не выше `64 eps ||p|| ||Ap||` считается численным срывом.
+/// Тот же множитель стоит в проверке направлений FGMRES.
 const CURVATURE_FACTOR: f64 = 64.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
 pub struct PcgInfo {
-    /// Number of iterations performed in PCG.
+    /// Число выполненных итераций метода сопряжённых градиентов.
     pub iterations: usize,
-    /// Real residual, `||b - Ax||`, at the end of the iteration.
+    /// Истинная невязка `||b - Ax||` в конце итерации.
     pub residual: f64,
 }
 
@@ -27,7 +32,7 @@ pub enum StopStatus {
     Continue,
 }
 
-/// Compute real residual. The function is needed for tests.
+/// Посчитать истинную невязку. Функция нужна тестам.
 pub fn compute_residual(
     operator: &dyn Fn(&[f64], &mut [f64]) -> ProjectResult<()>,
     x: &[f64],
@@ -42,7 +47,7 @@ pub fn compute_residual(
     Ok(())
 }
 
-/// True residual `||b - Ax||`: success, continue, or a hard failure.
+/// Истинная невязка `||b - Ax||`: успех, продолжение или жёсткий отказ.
 pub fn stop_check(
     residual_norm: f64,
     rhs_norm: f64,
@@ -64,16 +69,57 @@ pub fn stop_check(
     Ok(StopStatus::Continue)
 }
 
-/// PCG method for solving linear systems.
+/// pcg_solve(prec, operator, x, b, nthreads) -> Result<PcgInfo, ProjectError>
 ///
-/// Arguments:
-/// `prec` -- preconditioner,
-/// `operator` -- matvec operator
-/// `x` -- mutable reference to x (vector for answer)
-/// `b` -- right-hand side vector
-///  `nthreads` -- number of threads to use
+/// Предобусловленный метод сопряжённых градиентов для симметричной положительно определённой системы.
 ///
-/// Returns `PcgInfo` with number of iterations and final residual norm.
+/// # Arguments
+/// - `prec`: предобусловливатель. Перезаписывает второй аргумент значением `P^{-1} r`.
+/// - `operator`: действие матрицы. Перезаписывает второй аргумент значением `A x`.
+/// - `x`: вектор решения. Итерация начинается с его текущего содержимого.
+/// - `b`: правая часть. Длина должна совпадать с `x.len()`.
+/// - `nthreads`: число потоков скалярных произведений. Не меньше 1.
+///
+/// # Description
+/// Метод решает `A x = b` для симметричной положительно определённой `A`.
+/// На итерации считается `alpha = (r^T z) / (p^T A p)`, обновляются `x` и
+/// рекуррентная невязка, строится следующее направление. Истинная невязка
+/// `b - A x` пересчитывается перед первым направлением и перед успешным
+/// возвратом. Итерация останавливается при
+/// `||b - A x|| <= 1e-10 + 1e-8 ||b||`.
+/// Неположительная кривизна `p^T A p`, неконечное число или 10000
+/// итераций без этого допуска — ошибка.
+///
+/// # Returns
+/// - `iterations`: число принятых направлений.
+/// - `residual`: норма истинной невязки `||b - A x||`.
+///
+/// Само решение записывается в `x`.
+///
+/// # Example
+/// ```
+/// use plate_bending::ReductionAndSolution::pcg::pcg_solve;
+///
+/// let matrix = [[4.0, 1.0], [1.0, 3.0]];
+/// let b = [1.0, 2.0];
+/// let mut x = [0.0, 0.0];
+/// let result = pcg_solve(
+///     &|residual, z| {
+///         z.copy_from_slice(residual);
+///         Ok(())
+///     },
+///     &|x, y| {
+///         y[0] = matrix[0][0] * x[0] + matrix[0][1] * x[1];
+///         y[1] = matrix[1][0] * x[0] + matrix[1][1] * x[1];
+///         Ok(())
+///     },
+///     &mut x,
+///     &b,
+///     1,
+/// )
+/// .unwrap();
+/// assert!(result.residual < 1e-7);
+/// ```
 pub fn pcg_solve(
     prec: &dyn Fn(&[f64], &mut [f64]) -> ProjectResult<()>,
     operator: &dyn Fn(&[f64], &mut [f64]) -> ProjectResult<()>,

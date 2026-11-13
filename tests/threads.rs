@@ -1,12 +1,12 @@
-//! One thread and several threads on identical data: field, moments and residual.
-//! The relative tolerance of the field and the moments is 1e-7.
+//! Один поток и несколько потоков на одних данных: поле, моменты и невязка.
+//! Относительный допуск поля и моментов равен 1e-7.
 
 use plate_bending::data::Data;
 use plate_bending::solver::{Solution, solve};
 
 const TOLERANCE: f64 = 1e-7;
 
-/// Largest difference divided by `max(1, largest modulus)`.
+/// Наибольшая разность, делённая на `max(1, наибольший модуль)`.
 fn relative_difference<'a>(
     left: impl Iterator<Item = &'a f64> + Clone,
     right: impl Iterator<Item = &'a f64> + Clone,

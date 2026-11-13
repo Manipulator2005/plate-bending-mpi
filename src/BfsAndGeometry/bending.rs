@@ -1,3 +1,8 @@
+//! Изгибная жёсткость прямоугольника и её действие на пластину.
+//!
+//! Модуль строит матрицу одного элемента, интегрируя кривизны базиса,
+//! и применяет ту же форму к каждому прямоугольнику сетки.
+
 use crate::BfsAndGeometry::bfs::{GAUSS_POINTS, GAUSS_WEIGHTS, basis_at};
 use crate::errors::ProjectError;
 use crate::errors::ProjectResult;
@@ -5,10 +10,10 @@ use crate::grid::Grid;
 use crate::ReductionAndSolution::reduction::chunk_idx;
 use rayon::prelude::*;
 
-/// Локальная матрица 16×16 одного прямоугольника
+/// Локальная матрица 16 на 16 одного прямоугольника.
 pub type LocalMatrix = [[f64; 16]; 16];
 
-/// Матрица материала Q, действующая на (w_xx, w_yy, 2w_xy)
+/// Матрица материала `Q`, действующая на `(w_xx, w_yy, 2 w_xy)`.
 pub fn material(flexural: f64, nu: f64) -> [[f64; 3]; 3] {
     [
         [flexural, flexural * nu, 0.0],
@@ -34,7 +39,34 @@ fn check_material(flexural: f64, nu: f64) -> ProjectResult<()> {
     Ok(())
 }
 
-/// Изгибная жёсткость одного прямоугольника и её диагональ
+/// bending_matrix(hx, hy, flexural, nu) -> Result<(LocalMatrix, \[f64; 16\]), ProjectError>
+///
+/// Изгибная жёсткость одного прямоугольника и её диагональ.
+///
+/// # Arguments
+/// - `hx`: ширина элемента. Конечная и положительная.
+/// - `hy`: высота элемента. Конечная и положительная.
+/// - `flexural`: изгибная жёсткость `D`. Положительная.
+/// - `nu`: коэффициент Пуассона. Лежит в `(-1, 1/2)`.
+///
+/// # Description
+/// Матрица — интеграл `b(z)^T Q b(u)` по прямоугольнику.
+/// `Q` собирается из `D` и `nu`. Интегрирование — квадратура Гаусса
+/// по четырём узлам в каждом направлении. Матрица симметрична. Диагональ
+/// возвращается отдельно для предобусловливателя Якоби.
+///
+/// # Returns
+/// - `LocalMatrix`: матрица элемента, 16 на 16.
+/// - `[f64; 16]`: её диагональ.
+///
+/// # Example
+/// ```
+/// use plate_bending::BfsAndGeometry::bending::bending_matrix;
+///
+/// let (matrix, diagonal) = bending_matrix(1.0, 1.0, 1.0, 0.3).unwrap();
+/// assert_eq!(matrix.len(), 16);
+/// assert!(diagonal.iter().all(|value| *value > 0.0));
+/// ```
 pub fn bending_matrix(
     hx: f64,
     hy: f64,
@@ -64,7 +96,33 @@ pub fn bending_matrix(
     Ok((k, diagonal))
 }
 
-/// K_e u_e одного прямоугольника, посчитанное в точках Гаусса без матрицы
+/// element_bending_action(hx, hy, flexural, nu, u) -> Result<\[f64; 16\], ProjectError>
+///
+/// Изгибная сила одного прямоугольника без хранения матрицы элемента.
+///
+/// # Arguments
+/// - `hx`: ширина элемента. Конечная и положительная.
+/// - `hy`: высота элемента. Конечная и положительная.
+/// - `flexural`: изгибная жёсткость `D`. Положительная.
+/// - `nu`: коэффициент Пуассона. Лежит в `(-1, 1/2)`.
+/// - `u`: шестнадцать степеней свободы прямоугольника.
+///
+/// # Description
+/// В каждой точке Гаусса кривизна `u` умножается на `Q`.
+/// Результат сворачивается с каждой кривизной базиса и накапливается
+/// с весом Гаусса и площадью элемента. Произведение совпадает с
+/// `bending_matrix * u`.
+///
+/// # Returns
+/// - `[f64; 16]`: сила элемента в локальном порядке степеней свободы.
+///
+/// # Example
+/// ```
+/// use plate_bending::BfsAndGeometry::bending::element_bending_action;
+///
+/// let force = element_bending_action(1.0, 1.0, 1.0, 0.3, &[0.0; 16]).unwrap();
+/// assert!(force.iter().all(|value| *value == 0.0));
+/// ```
 pub fn element_bending_action(
     hx: f64,
     hy: f64,
@@ -137,6 +195,38 @@ where
     Ok(())
 }
 
+/// bending_action(grid, flexural, nu, u, v, nthreads) -> Result<(), ProjectError>
+///
+/// Прибавить к `v` действие изгибной жёсткости пластины на `u`.
+///
+/// # Arguments
+/// - `grid`: тензорная сетка прямоугольников.
+/// - `flexural`: изгибная жёсткость `D`. Положительная.
+/// - `nu`: коэффициент Пуассона. Лежит в `(-1, 1/2)`.
+/// - `u`: глобальный прогиб длины `grid.n_dofs()`.
+/// - `v`: глобальная сила. Силы элементов прибавляются к ней.
+/// - `nthreads`: число кусков Rayon. Не меньше 1.
+///
+/// # Description
+/// Каждый прямоугольник посещается один раз. Его шестнадцать степеней
+/// свободы читаются из `u`, сила элемента считается квадратурой Гаусса
+/// и прибавляется к тем же глобальным номерам в `v`. Вызывающий обнуляет
+/// `v`, если нужно произведение `K u` с нуля.
+///
+/// # Returns
+/// - `()`: `v` обновлён. Ошибка возвращается, если длина или материал недопустимы.
+///
+/// # Example
+/// ```
+/// use plate_bending::BfsAndGeometry::bending::bending_action;
+/// use plate_bending::grid::Grid;
+///
+/// let grid = Grid::new(&[0.0, 1.0], &[0.0, 1.0]).unwrap();
+/// let u = vec![0.0; grid.n_dofs()];
+/// let mut v = vec![0.0; grid.n_dofs()];
+/// bending_action(&grid, 1.0, 0.3, &u, &mut v, 1).unwrap();
+/// assert!(v.iter().all(|value| *value == 0.0));
+/// ```
 pub fn bending_action(
     grid: &Grid,
     flexural: f64,

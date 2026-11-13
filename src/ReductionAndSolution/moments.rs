@@ -1,8 +1,13 @@
+//! Вторые производные и моменты одного прямоугольника.
+//!
+//! Модуль восстанавливает кривизну поля Богонера–Фокса–Шмита в точке
+//! элемента и переводит её в моменты `M_x`, `M_y` и `M_xy`.
+
 use crate::errors::ProjectError;
 use crate::errors::ProjectResult;
 
-/// Bogner–Fox–Schmit basis on \[0,1\]. Structure contains
-/// BFS functions and their derivatives.
+/// Базис Богонера–Фокса–Шмита на \[0,1\]. Структура хранит
+/// функции BFS и их производные.
 #[derive(Debug, Clone, Copy)]
 pub struct BFSbasis {
     pub h0: fn(f64) -> f64,
@@ -37,12 +42,12 @@ impl BFSbasis {
         }
     }
 
-    /// Second derivatives \((w_{xx}, w_{yy}, w_{xy})\) of one rectangle.
+    /// Вторые производные \((w_{xx}, w_{yy}, w_{xy})\) одного прямоугольника.
     ///
-    /// `d` holds the 16 coefficients of that rectangle: corners
-    /// \((0,0),\ (1,0),\ (1,1),\ (0,1)\), and inside each corner
-    /// \(w,\ w_x,\ w_y,\ w_{xy}\). `xi` and `eta` are the reference
-    /// coordinates of the sample point.
+    /// `d` хранит 16 коэффициентов этого прямоугольника: углы
+    /// \((0,0),\ (1,0),\ (1,1),\ (0,1)\), а внутри угла
+    /// \(w,\ w_x,\ w_y,\ w_{xy}\). `xi` и `eta` — эталонные
+    /// координаты точки.
     pub fn second_derivatives(
         &self,
         d: &[f64],
@@ -103,7 +108,43 @@ impl BFSbasis {
         Ok([wxx, wyy, wxy])
     }
 
-    /// Moments \((M_x, M_y, M_{xy})\) of one rectangle.
+    /// get_moments(d, hx, hy, xi, eta, flexural, nu) -> Result<\[f64; 3\], ProjectError>
+    ///
+    /// Изгибающие моменты одного прямоугольника в эталонной точке.
+    ///
+    /// # Arguments
+    /// - `d`: шестнадцать коэффициентов прямоугольника.
+    /// - `hx`: ширина элемента. Конечная и положительная.
+    /// - `hy`: высота элемента. Конечная и положительная.
+    /// - `xi`: эталонная координата вдоль `x`, от 0 до 1.
+    /// - `eta`: эталонная координата вдоль `y`, от 0 до 1.
+    /// - `flexural`: изгибная жёсткость `D`. Положительная.
+    /// - `nu`: коэффициент Пуассона. Лежит в `(-1, 1/2)`.
+    ///
+    /// # Description
+    /// Вторые производные поля Богонера–Фокса–Шмита восстанавливаются
+    /// в точке `(xi, eta)`. Моменты затем следуют закону изотропной пластины
+    /// `M_x = -D (w_xx + nu w_yy)`, `M_y = -D (nu w_xx + w_yy)` и
+    /// `M_xy = -D (1 - nu) w_xy`.
+    ///
+    /// # Returns
+    /// - `[f64; 3]`: тройка `(M_x, M_y, M_xy)`.
+    ///
+    /// # Example
+    /// ```
+    /// use plate_bending::ReductionAndSolution::moments::BFSbasis;
+    ///
+    /// let basis = BFSbasis::new();
+    /// let mut d = [0.0; 16];
+    /// d[0] = 1.0;
+    /// d[4] = 1.0;
+    /// d[8] = 1.0;
+    /// d[12] = 1.0;
+    /// let moments = basis
+    ///     .get_moments(&d, 1.0, 1.0, 0.5, 0.5, 1.0, 0.3)
+    ///     .unwrap();
+    /// assert!(moments.iter().all(|value| value.abs() < 1e-10));
+    /// ```
     pub fn get_moments(
         &self,
         d: &[f64],

@@ -1,9 +1,9 @@
-//! Tensor plate read from an INMOST `.pmf` mesh.
+//! Тензорная пластина, прочитанная из сетки INMOST `.pmf`.
 //!
-//! The samples in `grids/` store one flat quad mesh twice: once in creation
-//! order and once with permuted node numbers, cell order and a signed zero.
-//! Coordinate lines are rebuilt from the node coordinates. Numbers stored in
-//! the file are not used as positions.
+//! Образцы в `grids/` хранят одну плоскую четырёхугольную сетку дважды: в порядке
+//! создания и с переставленными номерами узлов, порядком ячеек и знаковым нулём.
+//! Координатные линии восстанавливаются по координатам узлов. Номера в файле
+//! не задают положение.
 
 use std::fs;
 use std::path::Path;
@@ -13,17 +13,17 @@ use crate::grid::Grid;
 
 const NODE_KIND: u8 = 2;
 const CELL_KIND: u8 = 5;
-/// Six little-endian counts: nodes, an unused word, edges, cells, an unused word, corners.
+/// Шесть счётчиков little-endian: узлы, неиспользуемое слово, рёбра, ячейки, неиспользуемое слово, углы.
 const HEADER_AT: usize = 0x1f;
 const HEADER_WORDS: usize = 6;
 const PAIR_BYTES: usize = 16;
 const CELL_RECORD_BYTES: usize = 40;
 const CORNERS: usize = 4;
 
-/// Plate recovered from a `.pmf` file.
+/// Пластина, восстановленная из файла `.pmf`.
 ///
-/// `flexural`, `density` and `nu` are the common cell attribute `r3_material`,
-/// in the order \([D, \rho h, \nu]\).
+/// `flexural`, `density` и `nu` — общий атрибут ячейки `r3_material`
+/// в порядке \([D, \rho h, \nu]\).
 #[derive(Debug, Clone)]
 pub(super) struct TensorMesh {
     pub grid: Grid,
@@ -32,7 +32,7 @@ pub(super) struct TensorMesh {
     pub nu: f64,
 }
 
-/// Read `path` and rebuild the tensor plate described by that mesh.
+/// Прочитать `path` и восстановить тензорную пластину, которую описывает эта сетка.
 pub(super) fn load_tensor_mesh(path: &Path) -> ProjectResult<TensorMesh> {
     parse_tensor_mesh(&fs::read(path)?)
 }
@@ -52,8 +52,8 @@ fn parse_tensor_mesh(bytes: &[u8]) -> ProjectResult<TensorMesh> {
     })
 }
 
-/// The node kind byte also occurs inside unrelated numbers.
-/// Keep the one block whose pairs are finite and form a complete tensor grid.
+/// Байт типа узла встречается и внутри посторонних чисел.
+/// Оставляется тот блок, чьи пары конечны и образуют полную тензорную сетку.
 fn node_coordinates(bytes: &[u8]) -> ProjectResult<Vec<(f64, f64)>> {
     let mut found = None;
     for (count, payload) in sections(bytes, NODE_KIND) {
@@ -91,7 +91,7 @@ fn finite_nodes(bytes: &[u8], count: u32, payload: usize) -> Option<Vec<(f64, f6
     Some(nodes)
 }
 
-/// `+0` and `-0` are one coordinate line.
+/// `+0` и `-0` — одна координатная линия.
 fn positive_zero(value: f64) -> f64 {
     if value == 0.0 { 0.0 } else { value }
 }
@@ -253,7 +253,7 @@ fn adjacent_lines(values: &[f64], lines: &[f64]) -> ProjectResult<usize> {
     Ok(low)
 }
 
-/// `r3_material` is one \([D, \rho h, \nu]\) triple per cell, then a trailing cell count.
+/// `r3_material` — одна тройка \([D, \rho h, \nu]\) на ячейку, затем хвостовой счётчик ячеек.
 fn material(bytes: &[u8], n_cells: usize) -> ProjectResult<[f64; 3]> {
     let values = n_cells
         .checked_mul(3)
@@ -297,8 +297,8 @@ fn read_triple(bytes: &[u8], offset: usize) -> ProjectResult<[f64; 3]> {
     Ok(triple)
 }
 
-/// Every byte equal to `kind` followed by a plausible count.
-/// Several hits are accidents inside other numbers; the caller keeps the block that fits.
+/// Каждый байт, равный `kind`, за которым идёт правдоподобный счётчик.
+/// Несколько совпадений — случайности внутри других чисел; вызывающий оставляет подходящий блок.
 fn sections(bytes: &[u8], kind: u8) -> Vec<(u32, usize)> {
     let mut found = Vec::new();
     if bytes.len() < 5 {

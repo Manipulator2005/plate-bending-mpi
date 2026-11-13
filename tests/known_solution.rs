@@ -1,7 +1,7 @@
-//! First exact experiment: no pillow, constant `D` and `nu`,
+//! Первый точный опыт: без подушки, постоянные `D` и `nu`,
 //! \(w_* = \sin(\pi x/L_x)\sin(\pi y/L_y)\), \(q = D\pi^4(L_x^{-2}+L_y^{-2})^2 w_*\).
-//! The hinge conditions hold for \(w_*\). The numerical solution is compared with it on
-//! a sequence of uniform meshes: the \(L^2\) error of \(w\) and the moments at element centers.
+//! Для \(w_*\) шарнир выполнен. Численное решение сравнивается с ним на
+//! последовательности равномерных сеток: ошибка \(L^2\) у \(w\) и моменты в центрах элементов.
 
 use std::f64::consts::PI;
 
@@ -23,7 +23,7 @@ fn exact_w(x: f64, y: f64) -> f64 {
     (PI * x / LX).sin() * (PI * y / LY).sin()
 }
 
-/// \((M_x, M_y, M_{xy}) = -Q\,b(w_*)\) for the exact field.
+/// \((M_x, M_y, M_{xy}) = -Q\,b(w_*)\) для точного поля.
 fn exact_moments(x: f64, y: f64) -> [f64; 3] {
     let (ax, ay) = (PI / LX, PI / LY);
     let w = exact_w(x, y);

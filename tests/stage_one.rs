@@ -1,4 +1,4 @@
-//! Static solution of the first dimensionless example, `Data::stage_one`.
+//! Статическое решение первого безразмерного примера, `Data::stage_one`.
 
 use plate_bending::data::Data;
 use plate_bending::solver::solve;

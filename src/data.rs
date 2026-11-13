@@ -1,3 +1,8 @@
+//! Постановка статической задачи.
+//!
+//! Модуль хранит сетку, изгибную жёсткость, коэффициент Пуассона, плотность,
+//! вязкость, подушку и площадку постоянной нагрузки и проверяет их при построении.
+
 use std::fmt;
 use std::sync::Arc;
 
@@ -5,7 +10,7 @@ use crate::errors::ProjectError;
 use crate::errors::ProjectResult;
 use crate::grid::Grid;
 
-/// Rectangle aligned with the grid lines.
+/// Прямоугольник, края которого лежат на линиях сетки.
 #[derive(Debug, Clone, Copy)]
 pub struct Patch {
     x0: f64,
@@ -55,24 +60,68 @@ impl Patch {
     }
 }
 
-/// Static problem: grid, material, pillow and transverse load.
+/// Статическая задача: сетка, материал, подушка и поперечная нагрузка.
 #[derive(Clone)]
 pub struct Data {
     grid: Grid,
-    /// Flexural rigidity \(D\).
+    /// Изгибная жёсткость \(D\).
     flexural: f64,
     nu: f64,
-    /// Surface density \(\rho h\). Not used in the static solve.
+    /// Поверхностная плотность \(\rho h\). В статическом решении не используется.
     density: f64,
     pillow: Patch,
     ks: f64,
     load: Patch,
     q: f64,
-    /// Bending viscosity \(\eta(x,y)\ge 0\).
+    /// Вязкость изгиба \(\eta(x,y)\ge 0\).
     eta: Arc<dyn Fn(f64, f64) -> f64 + Send + Sync>,
 }
 
 impl Data {
+    /// Data::new(grid, flexural, nu, density, pillow, ks, load, q, eta) -> Result<Data, ProjectError>
+    ///
+    /// Проверенная статическая постановка.
+    ///
+    /// # Arguments
+    /// - `grid`: тензорная сетка. Линии начинаются в нуле и возрастают.
+    /// - `flexural`: изгибная жёсткость `D`. Должна быть положительной.
+    /// - `nu`: коэффициент Пуассона. Должен лежать в `(-1, 1/2)`.
+    /// - `density`: поверхностная плотность `rho h`. Должна быть положительной.
+    /// - `pillow`: края `x0 x1 y0 y1` подушки, на линиях сетки.
+    /// - `ks`: коэффициент подушки. Конечный и неотрицательный.
+    /// - `load`: края площадки нагрузки, на линиях сетки.
+    /// - `q`: постоянное давление. Должно быть конечным.
+    /// - `eta`: вязкость изгиба \(\eta(x,y)\). В каждом узле конечная и неотрицательная.
+    ///
+    /// # Description
+    /// Конструктор отвергает материал вне допустимого диапазона и площадку,
+    /// которая не лежит на сетке. Сохранённая постановка — вход статического
+    /// решения. Плотность и вязкость хранятся для следующего динамического этапа.
+    /// Плотность этим решением не используется.
+    ///
+    /// # Returns
+    /// - `Data`: проверенная постановка.
+    ///
+    /// # Example
+    /// ```
+    /// use plate_bending::data::Data;
+    /// use plate_bending::grid::Grid;
+    ///
+    /// let grid = Grid::new(&[0.0, 1.0], &[0.0, 1.0]).unwrap();
+    /// let data = Data::new(
+    ///     grid,
+    ///     1.0,
+    ///     0.3,
+    ///     1.0,
+    ///     [0.0, 1.0, 0.0, 1.0],
+    ///     0.0,
+    ///     [0.0, 1.0, 0.0, 1.0],
+    ///     1.0,
+    ///     |_, _| 0.0,
+    /// )
+    /// .unwrap();
+    /// assert_eq!(data.q(), 1.0);
+    /// ```
     pub fn new(
         grid: Grid,
         flexural: f64,
@@ -120,7 +169,7 @@ impl Data {
         })
     }
 
-    /// First dimensionless experiment.
+    /// Первый безразмерный опыт.
     pub fn stage_one() -> ProjectResult<Self> {
         let grid = Grid::new(&[0.0, 0.2, 0.5, 0.8, 1.0], &[0.0, 0.25, 0.5, 0.75, 1.0])?;
         Self::new(
@@ -136,68 +185,68 @@ impl Data {
         )
     }
 
-    /// Get grid from Data
+    /// Сетка постановки.
     pub fn grid(&self) -> &Grid {
         &self.grid
     }
 
-    /// Get flexural from Data
+    /// Изгибная жёсткость постановки.
     pub fn flexural(&self) -> f64 {
         self.flexural
     }
 
-    /// Get nu from Data
+    /// Коэффициент Пуассона постановки.
     pub fn nu(&self) -> f64 {
         self.nu
     }
 
-    /// Get density from Data
+    /// Поверхностная плотность постановки.
     pub fn density(&self) -> f64 {
         self.density
     }
 
-    /// Get pillow from Data
+    /// Площадка подушки.
     pub fn pillow(&self) -> Patch {
         self.pillow
     }
 
-    /// Get ks from Data
+    /// Коэффициент подушки.
     pub fn ks(&self) -> f64 {
         self.ks
     }
 
-    /// Get load from Data
+    /// Площадка нагрузки.
     pub fn load(&self) -> Patch {
         self.load
     }
 
-    /// Get q from Data
+    /// Постоянная нагрузка.
     pub fn q(&self) -> f64 {
         self.q
     }
 
-    /// Bending viscosity \(\eta(x,y)\) at a point of the plate.
+    /// Вязкость изгиба \(\eta(x,y)\) в точке пластины.
     pub fn eta(&self, x: f64, y: f64) -> f64 {
         (self.eta)(x, y)
     }
 
-    /// Check if the rectangle (i, j) is on the pillow patch.
+    /// Лежит ли прямоугольник `(i, j)` на площадке подушки.
     pub fn on_pillow(&self, i: usize, j: usize) -> ProjectResult<bool> {
         element_inside(&self.grid, self.pillow, i, j)
     }
 
-    /// Check if the rectangle (i, j) is on the load patch.
+    /// Лежит ли прямоугольник `(i, j)` на площадке нагрузки.
     pub fn on_load(&self, i: usize, j: usize) -> ProjectResult<bool> {
         element_inside(&self.grid, self.load, i, j)
     }
 
-    /// Replace the problem by its dimensionless form.
+    /// Заменить постановку её безразмерным видом.
     ///
-    /// Lengths are divided by \(L_0\), stiffness by \(D_0\), density by \(m_0\).
-    /// The load scale is \(D_0 W_0/L_0^4\), the pillow scale is \(D_0/L_0^4\).
-    /// Viscosity has the dimension of time, so
-    /// \(\eta'(x',y')=\eta(L_0 x',L_0 y')/T_0\) with
-    /// \(T_0=L_0^2\sqrt{m_0/D_0}\). Poisson's ratio is left unchanged.
+    /// Длины делятся на \(L_0\), жёсткость на \(D_0\), плотность на \(m_0\).
+    /// Масштаб нагрузки — \(D_0 W_0/L_0^4\), масштаб подушки — \(D_0/L_0^4\).
+    /// Вязкость имеет размерность времени, поэтому
+    /// \(\eta'(x',y')=\eta(L_0 x',L_0 y')/T_0\) при
+    /// \(T_0=L_0^2\sqrt{m_0/D_0}\). Коэффициент Пуассона не меняется.
     pub fn scale(&self, l0: f64, d0: f64, m0: f64, w0: f64) -> ProjectResult<Self> {
         if ![l0, d0, m0, w0]
             .iter()
@@ -229,12 +278,12 @@ impl Data {
     }
 }
 
-/// Divide each value in `lines` by `scale`.
+/// Разделить каждое значение в `lines` на `scale`.
 fn divide_by(lines: &[f64], scale: f64) -> Vec<f64> {
     lines.iter().map(|value| value / scale).collect()
 }
 
-/// Divide the edges of a patch by `scale`.
+/// Разделить края площадки на `scale`.
 fn divide_patch(patch: Patch, scale: f64) -> [f64; 4] {
     [
         patch.x0 / scale,
@@ -261,7 +310,7 @@ impl fmt::Debug for Data {
     }
 }
 
-/// Reject a viscosity that is negative or non-finite at a grid node.
+/// Отвергнуть вязкость, которая отрицательна или неконечна в узле сетки.
 fn check_eta(eta: &impl Fn(f64, f64) -> f64, grid: &Grid) -> ProjectResult<()> {
     for (i, j) in grid.nodes() {
         let (x, y) = (grid.x_lines()[i], grid.y_lines()[j]);
@@ -275,12 +324,12 @@ fn check_eta(eta: &impl Fn(f64, f64) -> f64, grid: &Grid) -> ProjectResult<()> {
     Ok(())
 }
 
-/// Check if a value is on any of the lines.
+/// Лежит ли значение на одной из линий.
 fn on_line(lines: &[f64], value: f64) -> bool {
     lines.iter().any(|line| *line == value)
 }
 
-/// Check if an element is inside a patch.
+/// Лежит ли элемент внутри площадки.
 pub fn element_inside(grid: &Grid, patch: Patch, i: usize, j: usize) -> ProjectResult<bool> {
     if i >= grid.n_x() || j >= grid.n_y() {
         return Err(ProjectError::OutOfBounds(format!(

@@ -1,7 +1,7 @@
-//! Stage-one static solve on the free degrees of freedom.
+//! Статическое решение первого этапа на свободных степенях свободы.
 //!
-//! The hinge trace is zero. The load is the constant `q` of [`Data`].
-//! Edge moments are absent at this stage.
+//! След шарнира равен нулю. Нагрузка — постоянная `q` из [`Data`].
+//! Краевых моментов на этом этапе нет.
 
 use std::time::Instant;
 
@@ -15,21 +15,52 @@ use crate::ReductionAndSolution::reduction::norm;
 use crate::data::Data;
 use crate::errors::{ProjectError, ProjectResult};
 
-/// Fields saved after one static run.
+/// Поля, сохранённые после одного статического расчёта.
 pub struct Solution {
-    /// Full displacement. Fixed degrees of freedom hold the hinge trace.
+    /// Полный прогиб. На закреплённых степенях свободы стоит след шарнира.
     pub displacement: Vec<f64>,
-    /// \((M_x, M_y, M_{xy})\) at the center of each rectangle, index `i + n_x * j`.
+    /// \((M_x, M_y, M_{xy})\) в центре каждого прямоугольника, индекс `i + n_x * j`.
     pub moments: Vec<[f64; 3]>,
-    /// Full residual \(Kd - f\), including support reactions.
+    /// Полная невязка \(Kd - f\), включая реакции опор.
     pub reactions: Vec<f64>,
-    /// \(\|(Kd - f)_f\|_2\), recomputed by the original operator.
+    /// \(\|(Kd - f)_f\|_2\), заново посчитанная исходным оператором.
     pub residual: f64,
     pub seconds: f64,
     pub iterations: usize,
 }
 
-/// Solve the static hinge problem and recover moments and reactions.
+/// solve(data, nthreads) -> Result<Solution, ProjectError>
+///
+/// Статическое решение при шарнире: прогиб, моменты, реакции и невязка на свободных номерах.
+///
+/// # Arguments
+/// - `data`: безразмерные пластина, подушка и постоянное давление.
+/// - `nthreads`: число кусков Rayon. Не меньше 1.
+///
+/// # Description
+/// След шарнира равен нулю. Нагрузка — постоянная `q` из `data`.
+/// Свободная система `K_ff d_f = f_f` решается методом сопряжённых
+/// градиентов с предобусловливателем Якоби. Диагональ — диагональ того же
+/// свободного блока. Затем моменты восстанавливаются в центре каждого
+/// прямоугольника, а полная невязка `K d - f` сохраняется как вектор реакций.
+///
+/// # Returns
+/// - `displacement`: полный вектор. На закреплённых степенях свободы остаётся нуль.
+/// - `moments`: `(M_x, M_y, M_xy)` в центре каждого элемента.
+/// - `reactions`: полная невязка, включая реакции опор.
+/// - `residual`: норма свободной части этой невязки.
+/// - `seconds`: время, потраченное на решение.
+/// - `iterations`: число итераций метода сопряжённых градиентов.
+///
+/// # Example
+/// ```
+/// use plate_bending::data::Data;
+/// use plate_bending::solver::solve;
+///
+/// let data = Data::stage_one().unwrap();
+/// let solution = solve(&data, 1).unwrap();
+/// assert!(solution.residual < 1e-8);
+/// ```
 pub fn solve(data: &Data, nthreads: usize) -> ProjectResult<Solution> {
     if nthreads == 0 {
         return Err(ProjectError::InvalidArgs(
@@ -101,7 +132,7 @@ pub fn solve(data: &Data, nthreads: usize) -> ProjectResult<Solution> {
     })
 }
 
-/// Moments at rectangle centers from the solved element field.
+/// Моменты в центрах прямоугольников по найденному элементному полю.
 fn element_moments(data: &Data, displacement: &[f64]) -> ProjectResult<Vec<[f64; 3]>> {
     let grid = data.grid();
     let basis = BFSbasis::new();

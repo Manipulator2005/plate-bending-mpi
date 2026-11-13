@@ -1,28 +1,29 @@
 //! Параллельная сборка по элементам через Rayon.
 //!
-//! 1. Список элементов режется на куски — по одному на поток.
+//! 1. Список элементов режется на куски, по одному куску на поток.
 //! 2. У каждого куска свой локальный вектор длины `n_dofs`, изначально нулевой.
 //! 3. Кусок прибавляет вклады своих элементов только в свой вектор.
 //! 4. Локальные векторы складываются почленно.
 //!
-//! Это исключает гонку при записи в общий вектор и делает результат
-//! детерминированным с точностью до перестановки слагаемых внутри
-//! суммирования с плавающей запятой.
+//! Так нет гонки на общем векторе. Результат детерминирован с точностью до
+//! порядка сложения чисел с плавающей запятой.
 use crate::errors::ProjectResult;
 use rayon::prelude::*;
 
-/// Параллельно накопить вклады элементов в вектор длины `n_dofs`.
+/// Накопить вклады элементов в вектор длины `n_dofs`.
 ///
-/// Параметры:
-/// - `elements` — список пар `(i, j)` элементов, которые нужно обработать;
-/// - `n_dofs` — длина итогового вектора (полное число DOF);
-/// - `accumulate` — функция, добавляющая вклад одного элемента `(i, j)`
-///   в переданный ей локальный буфер.
+/// # Arguments
+/// - `elements`: пары `(i, j)` элементов, которые нужно обойти.
+/// - `n_dofs`: длина результата, полное число степеней свободы.
+/// - `accumulate`: прибавляет вклад элемента `(i, j)` в полученный локальный буфер.
 ///
-/// Возвращает сумму локальных буферов всех потоков. Порядок обхода
-/// элементов не гарантируется, но итог не зависит от него
-/// (суммирование ассоциативно, отличие — только в последнем разряде
-/// из-за неассоциативности сложения `f64`).
+/// # Description
+/// Функция возвращает сумму буферов потоков. Порядок обхода не фиксирован.
+/// Сумма от этого порядка не зависит, кроме последних разрядов
+/// неассоциативного сложения `f64`.
+///
+/// # Returns
+/// - `Vec<f64>`: накопленный вектор.
 pub fn parallel_accumulate<F>(
     elements: &[(usize, usize)],
     n_dofs: usize,
@@ -64,7 +65,7 @@ mod tests {
     use crate::ElementalFormsOfLoadAndSupport::support::{support_action, support_diagonal};
     use rayon::ThreadPoolBuilder;
 
-    /// Максимальное поэлементное относительное отличие двух векторов.
+    /// Наибольшее поэлементное относительное отличие двух векторов.
     fn max_rel_diff(a: &[f64], b: &[f64]) -> f64 {
         a.iter()
             .zip(b.iter())
@@ -78,9 +79,8 @@ mod tests {
 
     /// Прогнать замыкание в пуле с заданным числом потоков.
     ///
-    /// `T: Send` — потому что `install` возвращает результат
-    /// из пула в вызывающий поток, а всё, что переезжает между
-    /// потоками, должно быть `Send`.
+    /// `T: Send` нужен, потому что `install` возвращает результат из пула
+    /// в вызывающий поток, а всё, что переходит между потоками, должно быть `Send`.
     fn in_pool<T: Send, F: FnOnce() -> T + Send>(n_threads: usize, body: F) -> T {
         ThreadPoolBuilder::new()
             .num_threads(n_threads)
@@ -89,7 +89,7 @@ mod tests {
             .install(body)
     }
 
-    /// `assemble_load` даёт одинаковый результат при 1 и 4 потоках.
+    /// `assemble_load` даёт один результат при 1 потоке и при 4.
     #[test]
     fn assemble_load_serial_vs_parallel() {
         let data = Data::stage_one().unwrap();
@@ -113,7 +113,7 @@ mod tests {
         assert!(diff < 1e-7, "assemble_load: отличие {diff}");
     }
 
-    /// `support_action` даёт одинаковый результат при 1 и 4 потоках.
+    /// `support_action` даёт один результат при 1 потоке и при 4.
     #[test]
     fn support_action_serial_vs_parallel() {
         let data = Data::stage_one().unwrap();
@@ -139,7 +139,7 @@ mod tests {
         assert!(diff < 1e-7, "support_action: отличие {diff}");
     }
 
-    /// `support_diagonal` даёт одинаковую диагональ при 1 и 4 потоках.
+    /// `support_diagonal` даёт одну диагональ при 1 потоке и при 4.
     #[test]
     fn support_diagonal_serial_vs_parallel() {
         let data = Data::stage_one().unwrap();
@@ -163,7 +163,7 @@ mod tests {
         assert!(diff < 1e-7, "support_diagonal: отличие {diff}");
     }
 
-    /// `bending_action` даёт одинаковый результат при 1 и 4 потоках.
+    /// `bending_action` даёт один результат при 1 потоке и при 4.
     #[test]
     fn bending_action_serial_vs_parallel() {
         let data = Data::stage_one().unwrap();
@@ -189,7 +189,7 @@ mod tests {
         assert!(diff < 1e-7, "bending_action: отличие {diff}");
     }
 
-    /// `bending_diagonal` даёт одинаковую диагональ при 1 и 4 потоках.
+    /// `bending_diagonal` даёт одну диагональ при 1 потоке и при 4.
     #[test]
     fn bending_diagonal_serial_vs_parallel() {
         let data = Data::stage_one().unwrap();
@@ -213,8 +213,8 @@ mod tests {
         assert!(diff < 1e-7, "bending_diagonal: отличие {diff}");
     }
 
-    /// Помощник `parallel_accumulate` не портит результат для пустого
-    /// списка: возвращает нулевой вектор нужной длины.
+    /// `parallel_accumulate` на пустом списке возвращает нулевой вектор
+    /// запрошенной длины.
     #[test]
     fn parallel_accumulate_handles_empty() {
         let result = parallel_accumulate(&[], 5, |_, _, _| Ok(())).unwrap();
@@ -222,8 +222,8 @@ mod tests {
         assert!(result.iter().all(|x| *x == 0.0));
     }
 
-    /// Помощник `parallel_accumulate` суммирует вклады в правильные
-    /// позиции. Синтетический пример без геометрии.
+    /// `parallel_accumulate` складывает вклады в нужные позиции.
+    /// Синтетический пример без геометрии.
     #[test]
     fn parallel_accumulate_sums_contributions() {
         let elements = vec![(0, 0), (1, 0), (2, 0), (3, 0)];
@@ -238,7 +238,7 @@ mod tests {
     }
 
     /// Косвенная проверка, что `hinge_mask` не зависит от потока.
-    /// Не относится к parallel_accumulate, но фиксирует инвариант.
+    /// Она отдельна от `parallel_accumulate` и фиксирует этот инвариант.
     #[test]
     fn hinge_mask_is_thread_independent() {
         let data = Data::stage_one().unwrap();

@@ -1,3 +1,18 @@
+//! Статический изгиб шарнирно опёртой пластины.
+//!
+//! Программа читает постановку, собирает жёсткость и нагрузку, решает
+//! укороченную систему и записывает прогиб, моменты и реакции.
+//!
+//! - [`grid`] — тензорная сетка из прямоугольников;
+//! - [`data`] — материал, подушка и площадка нагрузки;
+//! - [`BfsAndGeometry`] — базис Богонера–Фокса–Шмита и изгибная жёсткость;
+//! - [`ElementalFormsOfLoadAndSupport`] — нагрузка, подушка, шарнир и сборка;
+//! - [`ReductionAndSolution`] — метод сопряжённых градиентов и моменты;
+//! - [`solver`] — одно статическое решение;
+//! - [`io`] — чтение постановки и запись результата;
+//! - [`cli`] — аргументы командной строки;
+//! - [`mpi`] — обёртки MPI и контрольная точка.
+
 #[allow(non_snake_case)]
 pub mod BfsAndGeometry;
 #[allow(non_snake_case)]
@@ -17,11 +32,45 @@ use errors::ProjectResult;
 use io::{StageOneResult, load_input, write_stage_one};
 use solver::solve;
 
-/// Run stage one: read the problem, solve it and write the result.
+/// run(config) -> Result<(), ProjectError>
 ///
-/// The input is read from `config.input_path` and made dimensionless.
-/// The result goes to `config.output_path`, or to standard output when there is none.
-/// `config.threads` is passed to the solver.
+/// Прочитать одну статическую задачу, решить её и записать результат первого этапа.
+///
+/// # Arguments
+/// - `config.input_path`: текстовая постановка или сетка `.pmf`.
+/// - `config.output_path`: текстовый результат. `None` пишет в стандартный вывод.
+/// - `config.threads`: число рабочих потоков, которое передаётся решателю.
+///
+/// # Description
+/// Вход переводится в безразмерные данные. `solve` считает прогиб при шарнире,
+/// моменты в центрах элементов и реакции. Тот же текст записывается в выбранный выход.
+///
+/// # Returns
+/// - `()`: результат записан. Ошибка возвращается, если вход не читается или решение не удалось.
+///
+/// # Example
+/// ```
+/// use plate_bending::cli::Config;
+/// use plate_bending::run;
+///
+/// let dir = std::env::temp_dir().join("plate-bending-doc-run");
+/// std::fs::create_dir_all(&dir).unwrap();
+/// let input_path = dir.join("input.txt");
+/// let output_path = dir.join("result.txt");
+/// std::fs::write(
+///     &input_path,
+///     "x 0 1\ny 0 1\nD 1\nnu 0.3\npillow 0 1 0 1\nks 0\nload 0 1 0 1\nq 1\n",
+/// )
+/// .unwrap();
+/// run(&Config {
+///     input_path,
+///     output_path: Some(output_path.clone()),
+///     threads: 1,
+/// })
+/// .unwrap();
+/// assert!(std::fs::read_to_string(&output_path).unwrap().contains("x 0 1"));
+/// std::fs::remove_dir_all(&dir).unwrap();
+/// ```
 pub fn run(config: &Config) -> ProjectResult<()> {
     let input = load_input(&config.input_path)?;
     let solution = solve(&input.data, config.threads)?;
