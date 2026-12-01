@@ -135,6 +135,51 @@ impl Distribution {
             to_right,
         })
     }
+
+    /// local_of_global(n_dofs) -> Result<Vec<Option<usize>>, ProjectError>
+    ///
+    /// Место каждого глобального номера в локальном векторе этого ранга.
+    ///
+    /// # Arguments
+    /// - `n_dofs`: длина полной системы, `grid.n_dofs()` той же сетки, по которой собран разрез.
+    ///
+    /// # Description
+    /// Локальный вектор короче полной системы. Сначала в нём лежат свои неизвестные
+    /// в порядке `owned`, сразу за ними — ореол в порядке `halo`. Функция строит
+    /// таблицу длины `n_dofs`: по глобальному номеру она даёт место в этом векторе.
+    /// Номер из `owned` на позиции `k` получает место `k`. Номер из `halo` на
+    /// позиции `k` получает место `owned.len() + k`. Остальные места пустые:
+    /// этого неизвестного на ранге нет.
+    ///
+    /// Таблица нужна, чтобы 16 глобальных номеров прямоугольника из `element_dofs`
+    /// положить в локальный вектор. Скалярное произведение по-прежнему берётся
+    /// только по первым `owned.len()` местам. Ореол в него не входит.
+    ///
+    /// # Returns
+    /// - `Vec<Option<usize>>`: таблица длины `n_dofs`. Ошибка возвращается, если
+    ///   номер не меньше `n_dofs`, повторяется внутри списка или одновременно
+    ///   лежит в `owned` и в `halo`.
+    pub fn local_of_global(&self, n_dofs: usize) -> ProjectResult<Vec<Option<usize>>> {
+        let mut table = vec![None; n_dofs];
+
+        for (local, &global) in self.owned.iter().chain(&self.halo).enumerate() {
+            let slot = table.get_mut(global).ok_or_else(|| {
+                ProjectError::OutOfBounds(format!(
+                    "глобальный номер {global} вне диапазона 0..{n_dofs}"
+                ))
+            })?;
+
+            if slot.is_some() {
+                return Err(ProjectError::InvalidArgs(format!(
+                    "глобальный номер {global} встречается в разрезе дважды"
+                )));
+            }
+
+            *slot = Some(local);
+        }
+
+        Ok(table)
+    }
 }
 
 #[cfg(test)]
@@ -205,5 +250,24 @@ mod tests {
         assert_eq!(ranks[2].halo, ranks[1].to_right.as_ref().unwrap().global);
         assert!(Distribution::new(&grid, 3, 3).is_err());
         assert!(Distribution::new(&grid, 4, 5).unwrap().owned.is_empty());
+    }
+
+    #[test]
+    fn local_slots_follow_owned_then_halo() {
+        let grid = stage_one();
+        let rank1 = Distribution::new(&grid, 1, 2).unwrap();
+        let table = rank1.local_of_global(grid.n_dofs()).unwrap();
+        assert_eq!(table.len(), grid.n_dofs());
+        for (local, &global) in rank1.owned.iter().enumerate() {
+            assert_eq!(table[global], Some(local));
+        }
+        for (local, &global) in rank1.halo.iter().enumerate() {
+            assert_eq!(table[global], Some(rank1.owned.len() + local));
+        }
+        let filled = table.iter().filter(|slot| slot.is_some()).count();
+        assert_eq!(filled, rank1.owned.len() + rank1.halo.len());
+        let element_dofs = grid.element_dofs(2, 0).unwrap();
+        assert!(table[element_dofs[0]].unwrap() >= rank1.owned.len());
+        assert!(table[element_dofs[4]].unwrap() < rank1.owned.len());
     }
 }
