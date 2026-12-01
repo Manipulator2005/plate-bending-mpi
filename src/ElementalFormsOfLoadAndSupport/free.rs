@@ -8,10 +8,10 @@
 //! (свободные значения из `x`, закреплённые из `dc`). [`apply_k`] действует
 //! на этот полный вектор, а [`BoundaryMask::restrict`] оставляет только свободные компоненты.
 use crate::ElementalFormsOfLoadAndSupport::bc::BoundaryMask;
+use crate::ElementalFormsOfLoadAndSupport::operator::{apply_k, apply_k_diagonal};
 use crate::data::Patch;
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
-use crate::ElementalFormsOfLoadAndSupport::operator::{apply_k, apply_k_diagonal};
 
 /// apply_free(grid, d, nu, ks, pillow, mask, x_short, out, nthreads) -> Result<(), ProjectError>
 ///
@@ -80,7 +80,7 @@ pub fn apply_free(
             mask.free.len()
         )));
     }
-    
+
     if out.len() != mask.free.len() {
         return Err(ProjectError::InvalidArgs(format!(
             "длина out = {}, ожидалось {} (число свободных DOF)",
@@ -88,7 +88,7 @@ pub fn apply_free(
             mask.free.len()
         )));
     }
-    
+
     let mut u_full = vec![0.0_f64; grid.n_dofs()];
     for (i, &g) in mask.free.iter().enumerate() {
         u_full[g] = x_short[i];
@@ -133,13 +133,13 @@ pub fn reduced_rhs(
             grid.n_dofs()
         )));
     }
-    
+
     // Полный вектор: свободные — нули, закреплённые — dc.
     let u_full = mask.expand(&vec![0.0_f64; mask.free.len()])?;
-    
+
     let mut k_dc = vec![0.0_f64; grid.n_dofs()];
     apply_k(grid, d, nu, ks, pillow, &u_full, &mut k_dc, nthreads)?;
-    
+
     // b_full = f_full − K_fc · dc
     let mut b_full = vec![0.0_f64; grid.n_dofs()];
     for i in 0..grid.n_dofs() {
@@ -161,7 +161,7 @@ pub fn free_diagonal(
     ks: f64,
     pillow: Patch,
     mask: &BoundaryMask,
-    nthreads: usize
+    nthreads: usize,
 ) -> ProjectResult<Vec<f64>> {
     let mut diag_full = vec![0.0_f64; grid.n_dofs()];
     apply_k_diagonal(grid, d, nu, ks, pillow, &mut diag_full, nthreads)?;
@@ -171,19 +171,27 @@ pub fn free_diagonal(
 #[cfg(test)]
 mod tests {
     use super::{apply_free, free_diagonal, reduced_rhs};
-    use crate::ElementalFormsOfLoadAndSupport::bc::{hinge_mask, BoundaryMask};
-    use crate::data::Data;
+    use crate::ElementalFormsOfLoadAndSupport::bc::{BoundaryMask, hinge_mask};
     use crate::ElementalFormsOfLoadAndSupport::load::assemble_load;
-    
+    use crate::data::Data;
+
     fn op(data: &Data, mask: &BoundaryMask, x: &[f64]) -> Vec<f64> {
         let mut out = vec![0.0; mask.free.len()];
         apply_free(
-            data.grid(), data.flexural(), data.nu(), data.ks(),
-            data.pillow(), mask, x, &mut out, 1,
-        ).unwrap();
+            data.grid(),
+            data.flexural(),
+            data.nu(),
+            data.ks(),
+            data.pillow(),
+            mask,
+            x,
+            &mut out,
+            1,
+        )
+        .unwrap();
         out
     }
-    
+
     /// Вспомогательное: короткий вектор детерминированных значений.
     fn short_vector(n: usize) -> Vec<f64> {
         (0..n).map(|i| ((i as f64) * 0.23).sin()).collect()
@@ -216,7 +224,11 @@ mod tests {
             let expected = alpha * ku[i] + beta * kv[i];
             let diff = (kc[i] - expected).abs();
             let norm = expected.abs().max(1.0);
-            assert!(diff / norm < 1e-12, "i = {i}: K(αu+βv) = {x}, αKu+βKv = {expected}", x = kc[i]);
+            assert!(
+                diff / norm < 1e-12,
+                "i = {i}: K(αu+βv) = {x}, αKu+βKv = {expected}",
+                x = kc[i]
+            );
         }
     }
 
@@ -274,7 +286,7 @@ mod tests {
             data.pillow(),
             &mask,
             &f,
-            1, 
+            1,
         )
         .unwrap();
 
@@ -299,8 +311,8 @@ mod tests {
         let data = Data::stage_one().unwrap();
         let grid = data.grid();
         // Зададим ненулевой гладкий след: w = x² + y².
-        let mask = hinge_mask_with_trace(grid, |x, y| [x * x + y * y, 2.0 * x, 2.0 * y, 0.0])
-            .unwrap();
+        let mask =
+            hinge_mask_with_trace(grid, |x, y| [x * x + y * y, 2.0 * x, 2.0 * y, 0.0]).unwrap();
 
         // Возьмём произвольную правую часть.
         let q_value = data.q();
@@ -346,10 +358,7 @@ mod tests {
 
         // И отдельно проверим, что вычитание реально не нулевое:
         // без него b совпадало бы с f на всех free-номерах.
-        let differs = mask
-            .free
-            .iter()
-            .any(|&g| k_dc[g].abs() > 1e-6);
+        let differs = mask.free.iter().any(|&g| k_dc[g].abs() > 1e-6);
         assert!(
             differs,
             "при ненулевом dc слагаемое K_fc · dc должно быть ненулевым"
@@ -408,7 +417,7 @@ mod tests {
             data.ks(),
             data.pillow(),
             &mask,
-            1, 
+            1,
         )
         .unwrap();
 
@@ -494,23 +503,34 @@ mod tests {
 
         let x_ok = vec![0.0_f64; mask.free.len()];
         let mut out_wrong = vec![0.0_f64; mask.free.len() + 1];
-        assert!(apply_free(
-            grid, data.flexural(), data.nu(), data.ks(), data.pillow(),
-            &mask, &x_ok, &mut out_wrong, 1,
-        ).is_err());
+        assert!(
+            apply_free(
+                grid,
+                data.flexural(),
+                data.nu(),
+                data.ks(),
+                data.pillow(),
+                &mask,
+                &x_ok,
+                &mut out_wrong,
+                1,
+            )
+            .is_err()
+        );
 
         let full_wrong = vec![0.0_f64; grid.n_dofs() + 1];
-        assert!(reduced_rhs(
-            grid,
-            data.flexural(),
-            data.nu(),
-            data.ks(),
-            data.pillow(),
-            &mask,
-            &full_wrong,
-            1,
-        )
-        .is_err());
-        
+        assert!(
+            reduced_rhs(
+                grid,
+                data.flexural(),
+                data.nu(),
+                data.ks(),
+                data.pillow(),
+                &mask,
+                &full_wrong,
+                1,
+            )
+            .is_err()
+        );
     }
 }

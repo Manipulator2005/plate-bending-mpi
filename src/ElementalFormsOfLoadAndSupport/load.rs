@@ -6,11 +6,11 @@
 //!
 //! Функция прибавляет к `f`. Вызывающий обнуляет `f` перед первым вызовом,
 //! чтобы несколько площадок сложились в один вектор.
-use crate::BfsAndGeometry::bfs::{N_GAUSS, GAUSS_POINTS, GAUSS_WEIGHTS, basis_at};
-use crate::data::{element_inside, Patch};
+use crate::BfsAndGeometry::bfs::{GAUSS_POINTS, GAUSS_WEIGHTS, N_GAUSS, basis_at};
+use crate::ElementalFormsOfLoadAndSupport::parallel::parallel_accumulate;
+use crate::data::{Patch, element_inside};
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
-use crate::ElementalFormsOfLoadAndSupport::parallel::parallel_accumulate;
 
 /// Прибавить вклад прямоугольника `(i, j)` в локальный буфер `target`.
 ///
@@ -29,7 +29,7 @@ fn accumulate_element_load<F: Fn(f64, f64) -> f64>(
     let hy = grid.h_yi(j)?;
     let area = hx * hy;
     let dofs = grid.element_dofs(i, j)?;
-    
+
     for a in 0..N_GAUSS {
         let xi = GAUSS_POINTS[a];
         let x = x0 + hx * xi;
@@ -94,7 +94,7 @@ pub fn assemble_load<F: Fn(f64, f64) -> f64 + Sync>(
             grid.n_dofs()
         )));
     }
-    
+
     // Собираем список элементов, попадающих в площадку.
     // Обход последовательный — это только проверка индексов
     // и принадлежности, без численных операций.
@@ -106,17 +106,17 @@ pub fn assemble_load<F: Fn(f64, f64) -> f64 + Sync>(
             }
         }
     }
-    
+
     // Параллельно накапливаем вклады в локальные буферы,
     // затем складываем их с содержимым `f`.
     let partial = parallel_accumulate(&elements, grid.n_dofs(), |i, j, acc| {
         accumulate_element_load(grid, &q, i, j, acc)
     })?;
-    
+
     for (x, y) in f.iter_mut().zip(partial.iter()) {
         *x += y;
     }
-    
+
     Ok(())
 }
 
@@ -141,10 +141,22 @@ mod tests {
         // Ожидаемые значения из таблицы guide §18 в порядке углов
         // LL, LR, UR, UL и внутри угла w, w_x, w_y, w_xy.
         let expected: [f64; 16] = [
-            0.01875, 0.0009375, 0.00078125, 0.0000390625, // LL
-            0.01875, -0.0009375, 0.00078125, -0.0000390625, // LR
-            0.01875, -0.0009375, -0.00078125, 0.0000390625, // UR
-            0.01875, 0.0009375, -0.00078125, -0.0000390625, // UL
+            0.01875,
+            0.0009375,
+            0.00078125,
+            0.0000390625, // LL
+            0.01875,
+            -0.0009375,
+            0.00078125,
+            -0.0000390625, // LR
+            0.01875,
+            -0.0009375,
+            -0.00078125,
+            0.0000390625, // UR
+            0.01875,
+            0.0009375,
+            -0.00078125,
+            -0.0000390625, // UL
         ];
 
         // Собираем локальный вектор для прямоугольника (1, 2).

@@ -11,11 +11,11 @@
 //! - [`pillow_integral`] — интеграл `∫ k_s w dΩ` по подушке;
 //! - [`load_integral`] — интеграл нагрузки `∫ q dΩ` по площадке;
 //! - [`balance_residual`] — разность двух сторон баланса.
-use crate::BfsAndGeometry::bfs::{N_GAUSS, GAUSS_POINTS, GAUSS_WEIGHTS, basis_at};
-use crate::data::{element_inside, Patch};
+use crate::BfsAndGeometry::bfs::{GAUSS_POINTS, GAUSS_WEIGHTS, N_GAUSS, basis_at};
+use crate::ElementalFormsOfLoadAndSupport::operator::apply_k;
+use crate::data::{Patch, element_inside};
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
-use crate::ElementalFormsOfLoadAndSupport::operator::apply_k;
 
 /// Посчитать полный вектор реакции `r = K d − f`.
 ///
@@ -43,17 +43,17 @@ pub fn reactions(
             d_full.len()
         )));
     }
-    
+
     if f_full.len() != expected {
         return Err(ProjectError::InvalidArgs(format!(
             "вектор f_full имеет длину {}, ожидалось {expected}",
             f_full.len()
         )));
     }
-    
+
     let mut kd = vec![0.0_f64; expected];
     apply_k(grid, d, nu, ks, pillow, d_full, &mut kd, nthreads)?;
-    
+
     for i in 0..expected {
         kd[i] -= f_full[i];
     }
@@ -77,12 +77,7 @@ pub fn total_lateral_force(r_full: &[f64]) -> f64 {
 /// результат согласован с матрицей подушки.
 ///
 /// Ошибка возвращается, если `d_full.len()` не равно `grid.n_dofs()`.
-pub fn pillow_integral(
-    grid: &Grid,
-    pillow: Patch,
-    ks: f64,
-    d_full: &[f64],
-) -> ProjectResult<f64> {
+pub fn pillow_integral(grid: &Grid, pillow: Patch, ks: f64, d_full: &[f64]) -> ProjectResult<f64> {
     if d_full.len() != grid.n_dofs() {
         return Err(ProjectError::InvalidArgs(format!(
             "вектор d_full имеет длину {}, ожидалось {}",
@@ -90,15 +85,15 @@ pub fn pillow_integral(
             grid.n_dofs()
         )));
     }
-    
+
     if ks == 0.0 {
-        return Ok(0.0)
+        return Ok(0.0);
     }
-    
+
     let x_lines = grid.x_lines();
     let y_lines = grid.y_lines();
     let mut integral = 0.0_f64;
-    
+
     for i in 0..grid.n_x() {
         for j in 0..grid.n_y() {
             if !element_inside(grid, pillow, i, j)? {
@@ -110,7 +105,7 @@ pub fn pillow_integral(
             let hy = y_lines[j + 1] - y0;
             let area = hx * hy;
             let dofs = grid.element_dofs(i, j)?;
-            
+
             for a in 0..N_GAUSS {
                 let xi = GAUSS_POINTS[a];
                 for b in 0..N_GAUSS {
@@ -133,14 +128,14 @@ pub fn pillow_integral(
 /// Для площадки и постоянной `q` это `q`, умноженное на площадь. Если `q`
 /// — функция, используется та же квадратура, что и в `assemble_load`, поэтому
 /// сумма компонент `w` нагрузки равна этому числу.
-pub fn load_integral<F>(grid: &Grid, load:Patch, q: F) -> ProjectResult<f64>
+pub fn load_integral<F>(grid: &Grid, load: Patch, q: F) -> ProjectResult<f64>
 where
     F: Fn(f64, f64) -> f64,
 {
     let x_lines = grid.x_lines();
     let y_lines = grid.y_lines();
     let mut integral = 0.0_f64;
-    
+
     for i in 0..grid.n_x() {
         for j in 0..grid.n_y() {
             if !element_inside(grid, load, i, j)? {
@@ -151,7 +146,7 @@ where
             let hx = x_lines[i + 1] - x0;
             let hy = y_lines[j + 1] - y0;
             let area = hx * hy;
-            
+
             for a in 0..N_GAUSS {
                 let x = x0 + hx * GAUSS_POINTS[a];
                 for b in 0..N_GAUSS {
@@ -176,7 +171,7 @@ where
 /// Тождество верно и для произвольного вектора `d`, который не является
 /// решением: изгиб не даёт суммарной поперечной силы, а подушка и нагрузка
 /// уже стоят в правой части.
-pub fn balance_residual<F> (
+pub fn balance_residual<F>(
     grid: &Grid,
     d: f64,
     nu: f64,
@@ -200,25 +195,16 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        balance_residual, load_integral, pillow_integral, reactions,
-        total_lateral_force,
-    };
+    use super::{balance_residual, load_integral, pillow_integral, reactions, total_lateral_force};
     use crate::ElementalFormsOfLoadAndSupport::bc::hinge_mask;
-    use crate::data::Data;
     use crate::ElementalFormsOfLoadAndSupport::load::assemble_load;
+    use crate::data::Data;
 
     /// Вспомогательное: полная правая часть первого опыта.
     fn stage_one_load(data: &Data) -> Vec<f64> {
         let q_value = data.q();
         let mut f = vec![0.0_f64; data.grid().n_dofs()];
-        assemble_load(
-            data.grid(),
-            data.load(),
-            move |_, _| q_value,
-            &mut f,
-        )
-        .expect("сборка силы");
+        assemble_load(data.grid(), data.load(), move |_, _| q_value, &mut f).expect("сборка силы");
         f
     }
 
@@ -290,7 +276,11 @@ mod tests {
         // Вариант 3: детерминированный ненулевой вектор.
         let d_rand: Vec<f64> = (0..n).map(|i| ((i as f64) * 0.37).sin()).collect();
 
-        for (label, d) in [("нулевой", &d_zero), ("подъём", &d_lift), ("случайный", &d_rand)] {
+        for (label, d) in [
+            ("нулевой", &d_zero),
+            ("подъём", &d_lift),
+            ("случайный", &d_rand),
+        ] {
             let residual = balance_residual(
                 grid,
                 data.flexural(),
@@ -352,8 +342,7 @@ mod tests {
         .unwrap();
         let lhs = total_lateral_force(&r);
         let q_value = data.q();
-        let right_load =
-            load_integral(grid, data.load(), move |_, _| q_value).unwrap();
+        let right_load = load_integral(grid, data.load(), move |_, _| q_value).unwrap();
         assert!(
             (lhs + right_load).abs() < 1e-12,
             "LHS = {lhs}, ожидалось −{right_load}"
@@ -388,11 +377,11 @@ mod tests {
         .unwrap();
         let lhs = total_lateral_force(&r);
 
-        let pillow_area = (data.pillow().x1() - data.pillow().x0())
-            * (data.pillow().y1() - data.pillow().y0());
+        let pillow_area =
+            (data.pillow().x1() - data.pillow().x0()) * (data.pillow().y1() - data.pillow().y0());
         let q_value = data.q();
-        let load_area = (data.load().x1() - data.load().x0())
-            * (data.load().y1() - data.load().y0());
+        let load_area =
+            (data.load().x1() - data.load().x0()) * (data.load().y1() - data.load().y0());
         let expected = data.ks() * pillow_area - q_value * load_area;
 
         assert!(
@@ -416,10 +405,8 @@ mod tests {
         let data = Data::stage_one().expect("данные первого опыта");
         let grid = data.grid();
         let q_value = data.q();
-        let integral =
-            load_integral(grid, data.load(), move |_, _| q_value).unwrap();
-        let area = (data.load().x1() - data.load().x0())
-            * (data.load().y1() - data.load().y0());
+        let integral = load_integral(grid, data.load(), move |_, _| q_value).unwrap();
+        let area = (data.load().x1() - data.load().x0()) * (data.load().y1() - data.load().y0());
         assert!((integral - area * q_value).abs() < 1e-14);
     }
 
@@ -433,10 +420,9 @@ mod tests {
         for idx in (0..n).step_by(4) {
             d[idx] = 1.0;
         }
-        let integral =
-            pillow_integral(grid, data.pillow(), data.ks(), &d).unwrap();
-        let area = (data.pillow().x1() - data.pillow().x0())
-            * (data.pillow().y1() - data.pillow().y0());
+        let integral = pillow_integral(grid, data.pillow(), data.ks(), &d).unwrap();
+        let area =
+            (data.pillow().x1() - data.pillow().x0()) * (data.pillow().y1() - data.pillow().y0());
         assert!((integral - data.ks() * area).abs() < 1e-12);
     }
 
@@ -449,28 +435,32 @@ mod tests {
         let d_bad = vec![0.0_f64; 10];
         let f_ok = vec![0.0_f64; grid.n_dofs()];
 
-        assert!(reactions(
-            grid,
-            data.flexural(),
-            data.nu(),
-            data.ks(),
-            data.pillow(),
-            &d_bad,
-            &f_ok,
-            1,
-        )
-        .is_err());
+        assert!(
+            reactions(
+                grid,
+                data.flexural(),
+                data.nu(),
+                data.ks(),
+                data.pillow(),
+                &d_bad,
+                &f_ok,
+                1,
+            )
+            .is_err()
+        );
 
-        assert!(reactions(
-            grid,
-            data.flexural(),
-            data.nu(),
-            data.ks(),
-            data.pillow(),
-            &d_ok,
-            &d_bad,
-            1,
-        )
-        .is_err());
+        assert!(
+            reactions(
+                grid,
+                data.flexural(),
+                data.nu(),
+                data.ks(),
+                data.pillow(),
+                &d_ok,
+                &d_bad,
+                1,
+            )
+            .is_err()
+        );
     }
 }

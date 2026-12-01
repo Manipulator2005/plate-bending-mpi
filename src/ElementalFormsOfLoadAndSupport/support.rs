@@ -5,11 +5,11 @@
 //! подушка не использует производные: в каждой точке она реагирует только на `w`.
 //!
 //! Обе функции модуля прибавляют к своим векторам. Обнуляет их вызывающий.
-use crate::BfsAndGeometry::bfs::{N_GAUSS, GAUSS_POINTS, GAUSS_WEIGHTS, basis_at};
-use crate::data::{element_inside, Patch};
+use crate::BfsAndGeometry::bfs::{GAUSS_POINTS, GAUSS_WEIGHTS, N_GAUSS, basis_at};
+use crate::ElementalFormsOfLoadAndSupport::parallel::parallel_accumulate;
+use crate::data::{Patch, element_inside};
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
-use crate::ElementalFormsOfLoadAndSupport::parallel::parallel_accumulate;
 
 /// Прибавить вклад прямоугольника `(i, j)` в `K_pillow u`
 /// к локальному буферу `target`.
@@ -25,12 +25,12 @@ fn accumulate_element_support_action(
     let hy = grid.h_yi(j)?;
     let area = hx * hy;
     let dofs = grid.element_dofs(i, j)?;
-    
+
     let mut u_local = [0.0_f64; 16];
     for k in 0..16 {
         u_local[k] = u[dofs[k]];
     }
-    
+
     let mut v_local = [0.0_f64; 16];
     for a in 0..N_GAUSS {
         let xi = GAUSS_POINTS[a];
@@ -126,7 +126,7 @@ pub fn support_action(
     if ks == 0.0 {
         return Ok(());
     }
-    
+
     let mut elements: Vec<(usize, usize)> = Vec::new();
     for i in 0..grid.n_x() {
         for j in 0..grid.n_y() {
@@ -152,22 +152,18 @@ pub fn support_action(
 /// `diag[r] += Σ weight · area · ks · N_r²`.
 ///
 /// Ошибка возвращается, если `diag.len()` не равно `grid.n_dofs()`.
-pub fn support_diagonal(
-    grid: &Grid,
-    patch: Patch,
-    ks: f64,
-    diag: &mut [f64],
-) -> ProjectResult<()> {
+pub fn support_diagonal(grid: &Grid, patch: Patch, ks: f64, diag: &mut [f64]) -> ProjectResult<()> {
     let expected = grid.n_dofs();
     if diag.len() != expected {
         return Err(ProjectError::InvalidArgs(format!(
-            "вектор diag имеет длину {}, ожидалось {expected} (n_dofs)", diag.len()
+            "вектор diag имеет длину {}, ожидалось {expected} (n_dofs)",
+            diag.len()
         )));
     }
     if ks == 0.0 {
         return Ok(());
     }
-    
+
     let mut elements: Vec<(usize, usize)> = Vec::new();
     for i in 0..grid.n_x() {
         for j in 0..grid.n_y() {
@@ -188,8 +184,8 @@ pub fn support_diagonal(
 
 #[cfg(test)]
 mod tests {
-    use crate::ElementalFormsOfLoadAndSupport::load::assemble_load;
     use super::{support_action, support_diagonal};
+    use crate::ElementalFormsOfLoadAndSupport::load::assemble_load;
     use crate::data::Data;
 
     /// На плоском подъёме `w = 1` подушка даёт `ks`, умноженное на столбец
@@ -218,9 +214,8 @@ mod tests {
 
         // Вектор силы от q = 1 на той же площадке подушки.
         let mut f = vec![0.0_f64; grid.n_dofs()];
-        assemble_load(grid, pillow, |_, _| 1.0, &mut f)
-            .expect("сборка силы на подушке");
-        
+        assemble_load(grid, pillow, |_, _| 1.0, &mut f).expect("сборка силы на подушке");
+
         let mut max_diff = 0.0_f64;
         let mut max_v = 0.0_f64;
         for idx in 0..grid.n_dofs() {
@@ -233,10 +228,7 @@ mod tests {
             }
         }
         assert!(max_v > 1e-3, "v получилось слишком маленьким: {max_v}");
-        assert!(
-            max_diff < 1e-12,
-            "макс. отклонение от ks · f = {max_diff}"
-        );
+        assert!(max_diff < 1e-12, "макс. отклонение от ks · f = {max_diff}");
     }
 
     /// Сумма компонент `w` равна `ks ∫ w dΩ` по подушке.
@@ -258,8 +250,7 @@ mod tests {
         support_action(grid, pillow, ks, &u, &mut v).expect("действие подушки");
 
         let sum_w: f64 = v.iter().step_by(4).sum();
-        let pillow_area =
-            (pillow.x1() - pillow.x0()) * (pillow.y1() - pillow.y0());
+        let pillow_area = (pillow.x1() - pillow.x0()) * (pillow.y1() - pillow.y0());
         let expected = ks * pillow_area;
         assert!(
             (sum_w - expected).abs() < 1e-12,
@@ -310,18 +301,12 @@ mod tests {
         // Все остальные индексы обязаны остаться нулевыми.
         for (idx, value) in v.iter().enumerate() {
             if !touched.contains(&idx) {
-                assert!(
-                    value.abs() < 1e-15,
-                    "v[{idx}] вне подушки = {value}"
-                );
+                assert!(value.abs() < 1e-15, "v[{idx}] вне подушки = {value}");
             }
         }
         for (idx, value) in diag.iter().enumerate() {
             if !touched.contains(&idx) {
-                assert!(
-                    value.abs() < 1e-15,
-                    "diag[{idx}] вне подушки = {value}"
-                );
+                assert!(value.abs() < 1e-15, "diag[{idx}] вне подушки = {value}");
             }
         }
 
@@ -453,7 +438,7 @@ mod tests {
         assert!(support_action(grid, pillow, ks, &u_ok, &mut v_short).is_err());
         assert!(support_diagonal(grid, pillow, ks, &mut diag_short).is_err());
     }
-    
+
     /// Симметрия: `u^T (K_pillow w) = w^T (K_pillow u)`.
     ///
     /// Это главное свойство матрицы подушки. Тест ловит ошибки

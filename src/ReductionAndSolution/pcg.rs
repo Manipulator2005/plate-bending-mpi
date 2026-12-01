@@ -3,9 +3,9 @@
 //! Модуль решает симметричную положительно определённую систему `A x = b`.
 //! Предобусловливатель и действие матрицы задаёт вызывающий.
 
+use crate::ReductionAndSolution::reduction::{axpy, dot, norm};
 use crate::errors::ProjectError;
 use crate::errors::ProjectResult;
-use crate::ReductionAndSolution::reduction::{axpy, dot, norm};
 use rayon::prelude::*;
 
 /// Абсолютная часть критерия остановки для безразмерных проверок.
