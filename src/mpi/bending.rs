@@ -1,7 +1,4 @@
 //! Разрез пластины по рангам для умножения на `K` и на `C_b`.
-//!
-//! Списки строятся один раз до шагов по времени. Значения прогиба в них не хранятся:
-//! одни и те же номера служат и жёсткости, и вязкости.
 
 use super::Context;
 use crate::BfsAndGeometry::bending::element_bending_action;
@@ -11,26 +8,27 @@ use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
 use mpi::request::WaitGuard;
 use mpi::traits::*;
-use rayon::prelude::*;
 
-/// Полоса одного ранга: свои прямоугольники, свои неизвестные и обмен с соседями.
-/// Локальный вектор короче: сначала номера из `owned`, затем номера из `halo`.
+/// Полоса ранга. Локальный вектор: сначала `owned`, затем `halo`.
 pub struct Distribution {
-    /// Столбцы прямоугольников этого ранга, полуинтервал по индексу `i`.
-    /// Пустой диапазон значит, что рангу не досталось столбцов.
+    /// Столбцы прямоугольников, полуинтервал по `i`.
     pub elements: std::ops::Range<usize>,
-    /// Глобальные номера своих неизвестных, по возрастанию.
-    /// Столбец узлов на стыке двух рангов принадлежит левому, меньшему рангу.
+    /// Свои неизвестные. Стыковой столбец принадлежит левому рангу.
     pub owned: Vec<usize>,
-    /// Глобальные номера чужих неизвестных, без которых свои прямоугольники
-    /// не посчитать, по возрастанию.
+    /// Чужие неизвестные левого стыка.
     pub halo: Vec<usize>,
-    /// Ореол и ранг, который его присылает. Совпадает с `halo`.
-    /// `None`, если левого соседа нет.
+    /// Кто присылает ореол. `None`, если левого соседа нет.
     pub from_left: Option<NeighborDofs>,
-    /// Свой правый столбец узлов и ранг, который его просит.
-    /// Номера входят в `owned`. `None`, если правого соседа нет.
+    /// Кому отдать свой правый столбец. `None`, если правого соседа нет.
     pub to_right: Option<NeighborDofs>,
+}
+
+/// Буферы кусков. Выделяются один раз на все умножения.
+pub struct LocalWorkspace {
+    /// Буфер куска, длина `owned.len() + halo.len()`.
+    pub partials: Vec<Vec<f64>>,
+    /// Своя сила и хвост ореола.
+    pub force: Vec<f64>,
 }
 
 /// Список неизвестных для одного соседа.
@@ -150,19 +148,21 @@ fn agree_result<T>(ctx: &Context, local: ProjectResult<T>) -> ProjectResult<T> {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn validate_action(
     distribution: &Distribution,
     grid: &Grid,
     local_of_global: &[Option<usize>],
     u: &[f64],
     v: &[f64],
+    workspace: &LocalWorkspace,
     nthreads: usize,
     parameters: ProjectResult<()>,
 ) -> ProjectResult<()> {
     parameters?;
     if nthreads == 0 {
         return Err(ProjectError::InvalidArgs(
-            "число кусков Rayon должно быть положительным".into(),
+            "число кусков должно быть положительным".into(),
         ));
     }
 
@@ -176,6 +176,21 @@ fn validate_action(
             u.len(),
             v.len(),
             local_of_global.len()
+        )));
+    }
+    let chunk_count = nthreads.min(distribution.elements.len() * grid.n_y());
+    let buffers_match = workspace.force.len() == local_len
+        && workspace.partials.len() == chunk_count
+        && workspace
+            .partials
+            .iter()
+            .all(|partial| partial.len() == local_len);
+    if !buffers_match {
+        return Err(ProjectError::DimensionMismatch(format!(
+            "рабочие буферы не совпадают с разрезом: ожидались {chunk_count} \
+             кусков длины {local_len}, получены {} кусков и сила длины {}",
+            workspace.partials.len(),
+            workspace.force.len()
         )));
     }
     if distribution.elements.start > distribution.elements.end
@@ -221,81 +236,174 @@ fn local_degrees(
     Ok(slots)
 }
 
+/// Силы прямоугольников одного куска. Пишет только в буфер, которого коснулся этот поток.
+#[allow(clippy::too_many_arguments)]
+fn add_chunk(
+    chunk: usize,
+    elements: std::ops::Range<usize>,
+    grid: &Grid,
+    local_of_global: &[Option<usize>],
+    u: &[f64],
+    chunk_count: usize,
+    partial: &mut [f64],
+    element_action: &impl Fn(usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]>,
+) -> ProjectResult<()> {
+    let local_len = u.len();
+    let columns = elements.len();
+    let element_count = columns * grid.n_y();
+    write_zeros(partial);
+    for element in chunk_idx(chunk, element_count, chunk_count) {
+        let i = elements.start + element % columns;
+        let j = element / columns;
+        let global_dofs = grid.element_dofs(i, j)?;
+        let slots = local_degrees(local_of_global, local_len, &global_dofs, i, j)?;
+        let element_input = slots.map(|index| u[index]);
+        let force = element_action(i, j, &element_input)?;
+        for (index, value) in slots.into_iter().zip(force) {
+            partial[index] += value;
+        }
+    }
+    Ok(())
+}
+
+/// Сумма кусков в своём отрезке `force`. Складывает поток, который этот отрезок записал.
+fn reduce_chunk(force_chunk: &mut [f64], start: usize, partials: &[Vec<f64>]) {
+    for (offset, slot) in force_chunk.iter_mut().enumerate() {
+        let local = start + offset;
+        let mut sum = 0.0;
+        for partial in partials {
+            sum += partial[local];
+        }
+        *slot = sum;
+    }
+}
+
 /// Силы своих прямоугольников. MPI не вызывается: обмен к этому моменту уже завершён.
+#[allow(clippy::too_many_arguments)]
 fn element_forces(
     elements: std::ops::Range<usize>,
     grid: &Grid,
     local_of_global: &[Option<usize>],
     u: &[f64],
+    owned_len: usize,
     nthreads: usize,
+    workspace: &mut LocalWorkspace,
     element_action: impl Fn(usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]> + Sync,
-) -> ProjectResult<Vec<f64>> {
-    let local_len = u.len();
+) -> ProjectResult<()> {
     let columns = elements.len();
     let element_count = columns * grid.n_y();
     let chunk_count = nthreads.min(element_count);
-    let buffers: ProjectResult<Vec<Vec<f64>>> = (0..chunk_count)
-        .into_par_iter()
-        .map(|chunk| {
-            let mut partial = vec![0.0; local_len];
-            for element in chunk_idx(chunk, element_count, chunk_count) {
-                let i = elements.start + element % columns;
-                let j = element / columns;
-                let global_dofs = grid.element_dofs(i, j)?;
-                let slots = local_degrees(local_of_global, local_len, &global_dofs, i, j)?;
-                let element_input = slots.map(|index| u[index]);
-                let force = element_action(i, j, &element_input)?;
-                for (index, value) in slots.into_iter().zip(force) {
-                    partial[index] += value;
-                }
-            }
-            Ok(partial)
-        })
-        .collect();
-
-    let mut force = vec![0.0; local_len];
-    for partial in buffers? {
-        for (total, value) in force.iter_mut().zip(partial) {
-            *total += value;
-        }
+    if chunk_count == 0 {
+        return Ok(());
     }
-    Ok(force)
+
+    let cores = available_cores()?;
+    let action = &element_action;
+    std::thread::scope(|scope| {
+        let mut workers = Vec::with_capacity(chunk_count);
+        for (chunk, partial) in workspace.partials.iter_mut().enumerate() {
+            let core = cores[chunk % cores.len()];
+            let chunk_elements = elements.clone();
+            workers.push(scope.spawn(move || -> ProjectResult<()> {
+                pin_chunk(core, chunk)?;
+                add_chunk(
+                    chunk,
+                    chunk_elements,
+                    grid,
+                    local_of_global,
+                    u,
+                    chunk_count,
+                    partial,
+                    action,
+                )
+            }));
+        }
+        join_results(workers)
+    })?;
+
+    let partials = &workspace.partials;
+    std::thread::scope(|scope| {
+        let (owned, halo) = workspace.force.split_at_mut(owned_len);
+        let owned_parts = cut_chunks(owned, chunk_count);
+        let mut workers = Vec::with_capacity(chunk_count);
+        for (chunk, force_chunk) in owned_parts.into_iter().enumerate() {
+            let core = cores[chunk % cores.len()];
+            let start = chunk_idx(chunk, owned_len, chunk_count).start;
+            workers.push(scope.spawn(move || -> ProjectResult<()> {
+                pin_chunk(core, chunk)?;
+                reduce_chunk(force_chunk, start, partials);
+                Ok(())
+            }));
+        }
+        reduce_chunk(halo, owned_len, partials);
+        join_results(workers)
+    })?;
+    Ok(())
+}
+
+#[allow(clippy::same_item_push)]
+fn touch_zeros(len: usize) -> Vec<f64> {
+    let mut values = Vec::with_capacity(len);
+    for _ in 0..len {
+        values.push(0.0);
+    }
+    values
+}
+
+fn write_zeros(slots: &mut [f64]) {
+    for slot in slots {
+        *slot = 0.0;
+    }
+}
+
+fn cut_chunks(values: &mut [f64], chunk_count: usize) -> Vec<&mut [f64]> {
+    let n = values.len();
+    let mut rest = values;
+    let mut chunks = Vec::with_capacity(chunk_count);
+    for chunk in 0..chunk_count {
+        let width = chunk_idx(chunk, n, chunk_count).len();
+        let (head, tail) = rest.split_at_mut(width);
+        chunks.push(head);
+        rest = tail;
+    }
+    chunks
+}
+
+fn pin_chunk(core: core_affinity::CoreId, chunk: usize) -> ProjectResult<()> {
+    if core_affinity::set_for_current(core) {
+        Ok(())
+    } else {
+        Err(ProjectError::InvalidArgs(format!(
+            "не удалось закрепить кусок {chunk} за CPU {}",
+            core.id
+        )))
+    }
+}
+
+fn available_cores() -> ProjectResult<Vec<core_affinity::CoreId>> {
+    core_affinity::get_core_ids()
+        .filter(|cores| !cores.is_empty())
+        .ok_or_else(|| ProjectError::InvalidArgs("нет доступных логических процессоров".into()))
+}
+
+fn join_results<'scope, T>(
+    workers: Vec<std::thread::ScopedJoinHandle<'scope, ProjectResult<T>>>,
+) -> ProjectResult<Vec<T>> {
+    workers
+        .into_iter()
+        .map(|worker| {
+            worker
+                .join()
+                .map_err(|_| ProjectError::Numerical("рабочий поток завершился паникой".into()))?
+        })
+        .collect()
 }
 
 impl Distribution {
-    /// distribution(grid, rank, nprocs) -> Result<Distribution, ProjectError>
+    /// new(grid, rank, nprocs) -> Result<Distribution, ProjectError>
     ///
-    /// Разрез сетки для одного ранга. MPI не вызывается.
-    ///
-    /// # Arguments
-    /// - `grid`: тензорная сетка прямоугольников.
-    /// - `rank`: номер процесса, `0 <= rank < nprocs`. Его даёт `Context::rank`.
-    /// - `nprocs`: число процессов. Его даёт `Context::size`.
-    ///
-    /// # Description
-    /// Режутся столбцы прямоугольников, индекс `i`. Число непустых полос
-    /// `P = min(nprocs, grid.n_x())`. Столбцы делятся почти поровну, лишние
-    /// достаются младшим рангам. Ранг не меньше `P` получает пустой разрез.
-    ///
-    /// Прямоугольник `(i, j)` принадлежит владельцу столбца `i` при любом `j`.
-    /// Столбец узлов `c = 0` принадлежит владельцу прямоугольников `i = 0`.
-    /// Последний столбец узлов принадлежит владельцу последнего столбца
-    /// прямоугольников. Промежуточный столбец `c` стоит между прямоугольниками
-    /// `i = c - 1` и `i = c`; если владельцы разные, столбец забирает меньший ранг.
-    ///
-    /// В `owned` попадают все четыре неизвестных каждого своего узла, по всем
-    /// строкам `j`, по возрастанию глобального номера. В `halo` попадает левый
-    /// стыковой столбец, если им владеет другой ранг. `from_left` повторяет этот
-    /// столбец и номер левого ранга. `to_right` — свой правый стыковой столбец
-    /// и номер правого ранга, если такой ранг есть.
-    ///
-    /// На сетке первого опыта при двух процессах ранг 0 получает столбцы
-    /// прямоугольников `0..2`, 60 своих номеров и пустой ореол. Ранг 1 получает
-    /// столбцы `2..4`, 40 своих номеров и 20 номеров ореола, столбец узлов `2`.
-    ///
-    /// # Returns
-    /// - `Distribution`: списки этого ранга. Ошибка возвращается, если номер
-    ///   ранга или число процессов недопустимы.
+    /// Делит столбцы элементов почти поровну, лишние отдаёт младшим рангам.
+    /// Ранг без столбцов получает пустые списки. Стык узлов остаётся у левого ранга.
     pub fn new(grid: &Grid, rank: i32, nprocs: i32) -> ProjectResult<Self> {
         if nprocs <= 0 || rank < 0 || rank >= nprocs {
             return Err(ProjectError::InvalidArgs(format!(
@@ -355,27 +463,8 @@ impl Distribution {
 
     /// local_of_global(n_dofs) -> Result<Vec<Option<usize>>, ProjectError>
     ///
-    /// Место каждого глобального номера в локальном векторе этого ранга.
-    ///
-    /// # Arguments
-    /// - `n_dofs`: длина полной системы, `grid.n_dofs()` той же сетки, по которой собран разрез.
-    ///
-    /// # Description
-    /// Локальный вектор короче полной системы. Сначала в нём лежат свои неизвестные
-    /// в порядке `owned`, сразу за ними — ореол в порядке `halo`. Функция строит
-    /// таблицу длины `n_dofs`: по глобальному номеру она даёт место в этом векторе.
-    /// Номер из `owned` на позиции `k` получает место `k`. Номер из `halo` на
-    /// позиции `k` получает место `owned.len() + k`. Остальные места пустые:
-    /// этого неизвестного на ранге нет.
-    ///
-    /// Таблица нужна, чтобы 16 глобальных номеров прямоугольника из `element_dofs`
-    /// положить в локальный вектор. Скалярное произведение по-прежнему берётся
-    /// только по первым `owned.len()` местам. Ореол в него не входит.
-    ///
-    /// # Returns
-    /// - `Vec<Option<usize>>`: таблица длины `n_dofs`. Ошибка возвращается, если
-    ///   номер не меньше `n_dofs`, повторяется внутри списка или одновременно
-    ///   лежит в `owned` и в `halo`.
+    /// Место глобального номера в локальном векторе: свои с нуля, ореол следом.
+    /// Повтор номера и номер вне `0..n_dofs` — ошибка.
     pub fn local_of_global(&self, n_dofs: usize) -> ProjectResult<Vec<Option<usize>>> {
         let mut table = vec![None; n_dofs];
 
@@ -400,28 +489,8 @@ impl Distribution {
 
     /// exchange_halo(ctx, local_of_global, local) -> Result<(), ProjectError>
     ///
-    /// Передаёт правому соседу значения своих стыковых неизвестных.
-    ///
-    /// # Arguments
-    /// - `ctx`: среда MPI. Вызов делает поток, который её создал.
-    /// - `local_of_global`: таблица `local_of_global` той же сетки.
-    /// - `local`: локальный вектор. Сначала места `owned`, затем места `halo`.
-    ///
-    /// # Description
-    /// Обмен идёт только вправо. Стыковые значения сначала копируются в
-    /// непрерывный буфер: в локальном векторе столбец узлов не стоит подряд.
-    /// Ранг отправляет его в порядке `to_right.global` и принимает в хвост
-    /// `local` то, что левый сосед прислал в порядке `from_left.global`.
-    /// Приём выставляется раньше отправки, и оба запроса завершает `WaitGuard`
-    /// в конце одной области. Метка `31` принадлежит только этому обмену.
-    /// Силы с ореола возвращает `return_halo` с меткой `32`.
-    ///
-    /// Ранг без левого и без правого соседа ничего не передаёт.
-    ///
-    /// # Returns
-    /// - `()`: хвост `local` заполнен принятыми значениями. Ошибка
-    ///   возвращается, если длина `local` не равна `owned.len() + halo.len()`
-    ///   или номер обмена не лежит в своей половине локального вектора.
+    /// Отдаёт правому соседу значения стыка и пишет принятый ореол в хвост `local`.
+    /// Метка `31`. Вызов делает поток, создавший `Context`.
     pub fn exchange_halo(
         &self,
         ctx: &Context,
@@ -470,33 +539,8 @@ impl Distribution {
 
     /// return_halo(ctx, local_of_global, local) -> Result<(), ProjectError>
     ///
-    /// Возвращает владельцу силы, которые прямоугольники насчитали на чужих узлах.
-    ///
-    /// # Arguments
-    /// - `ctx`: среда MPI. Вызов делает поток, который её создал.
-    /// - `local_of_global`: таблица `local_of_global` той же сетки.
-    /// - `local`: локальный вектор силы. Сначала места `owned`, затем места `halo`.
-    ///
-    /// # Description
-    /// Обмен идёт только влево, навстречу `exchange_halo`. Хвост `local` — силы
-    /// ореола. Они копируются в непрерывный буфер и уходят левому соседу в
-    /// порядке `from_left.global`. Сосед принимает сообщение в порядке
-    /// `to_right.global` и прибавляет каждое значение к своей ячейке:
-    /// `local[index] += value`. Заменять ячейку нельзя: у владельца уже лежит
-    /// вклад его собственных прямоугольников.
-    ///
-    /// Приём выставляется раньше отправки, оба запроса завершает `WaitGuard`.
-    /// Метка `32`. Метка `31` остаётся у `exchange_halo`.
-    ///
-    /// Ранг без левого и без правого соседа ничего не передаёт. На двух
-    /// процессах ранг 1 отдаёт силы столбца узлов `2`, ранг 0 прибавляет их
-    /// к своим.
-    ///
-    /// # Returns
-    /// - `()`: принятые силы прибавлены к своим неизвестным. Ошибка
-    ///   возвращается, если длина `local` не равна `owned.len() + halo.len()`
-    ///   или номер обмена не лежит в своей половине. Отправка читает хвост
-    ///   `owned.len()..`, приём прибавляет к местам из `0..owned.len()`.
+    /// Возвращает силы ореола владельцу и прибавляет их к его ячейкам.
+    /// Метка `32`. Свои силы при этом не затираются.
     pub fn return_halo(
         &self,
         ctx: &Context,
@@ -552,6 +596,7 @@ impl Distribution {
         local_of_global: &[Option<usize>],
         u: &mut [f64],
         v: &mut [f64],
+        workspace: &mut LocalWorkspace,
         nthreads: usize,
         parameters: ProjectResult<()>,
         element_action: impl Fn(usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]> + Sync,
@@ -560,69 +605,44 @@ impl Distribution {
         let owned_len = self.owned.len();
         agree_result(
             ctx,
-            validate_action(self, grid, local_of_global, u, v, nthreads, parameters),
+            validate_action(
+                self,
+                grid,
+                local_of_global,
+                u,
+                v,
+                workspace,
+                nthreads,
+                parameters,
+            ),
         )?;
         self.exchange_halo(ctx, local_of_global, u)?;
 
-        let mut force = agree_result(
+        agree_result(
             ctx,
             element_forces(
                 self.elements.clone(),
                 grid,
                 local_of_global,
                 u,
+                owned_len,
                 nthreads,
+                workspace,
                 element_action,
             ),
         )?;
-        self.return_halo(ctx, local_of_global, &mut force)?;
-        for (output, contribution) in v[..owned_len].iter_mut().zip(&force[..owned_len]) {
+        self.return_halo(ctx, local_of_global, &mut workspace.force)?;
+        for (output, contribution) in v[..owned_len].iter_mut().zip(&workspace.force[..owned_len]) {
             *output += *contribution;
         }
         Ok(())
     }
 
-    /// distributed_bending(ctx, grid, local_of_global, flexural, nu, u, v, nthreads)
+    /// distributed_bending(ctx, grid, local_of_global, flexural, nu, u, v, workspace, nthreads)
     /// -> Result<(), ProjectError>
     ///
-    /// Прибавляет к локальному `v` действие изгибной жёсткости `K` на `u`.
-    ///
-    /// # Arguments
-    /// - `ctx`: среда MPI. Обмены делает поток, который её создал.
-    /// - `grid`: та же тензорная сетка, по которой собран разрез.
-    /// - `local_of_global`: таблица `local_of_global` этой сетки.
-    /// - `flexural`: изгибная жёсткость `D`. Положительная.
-    /// - `nu`: коэффициент Пуассона. Лежит в `(-1, 1/2)`.
-    /// - `u`: локальный прогиб. Сначала места `owned`, затем места `halo`.
-    /// - `v`: локальная сила той же длины. Силы прибавляются к ней.
-    /// - `nthreads`: число кусков Rayon. Не меньше 1.
-    ///
-    /// # Description
-    /// Считаются только прямоугольники столбцов `elements`, все строки `j`.
-    /// Пустой ранг прямоугольников не имеет, но всё равно входит в оба обмена,
-    /// иначе сосед зависнет.
-    ///
-    /// 1. `exchange_halo` дописывает в хвост `u` значения стыка.
-    /// 2. Потоки Rayon делят свои прямоугольники через `chunk_idx`. Кусок
-    ///    заводит буфер длины `u` и пишет туда силы `element_bending_action`.
-    ///    Шестнадцать номеров переводятся в локальные места таблицей. В одну
-    ///    ячейку пишет один кусок. Потоки MPI не вызывают.
-    /// 3. Буферы кусков прибавляются к `v`.
-    /// 4. `return_halo` возвращает хвост `v` владельцу и прибавляет его к
-    ///    его силам.
-    ///
-    /// Ответ оператора — первые `owned.len()` ячеек `v`. Хвост в скалярное
-    /// произведение не входит: сумма берётся по своим номерам, затем
-    /// `Context::allreduce_sum`. Вызывающий обнуляет `v`, если нужно
-    /// произведение `K u` с нуля.
-    ///
-    /// Один процесс повторяет `bending_action`. Несколько процессов отличаются
-    /// от одного не больше чем на `1e-7` относительно.
-    ///
-    /// # Returns
-    /// - `()`: свои ячейки `v` обновлены. Ошибка возвращается, если материал,
-    ///   число кусков или длина `u` либо `v` недопустимы, или номер
-    ///   прямоугольника не лежит в локальном векторе.
+    /// Прибавляет `K u` к своим ячейкам `v`: обмен поля, силы своих прямоугольников,
+    /// возврат сил ореола. `workspace` берётся из `prepare` с тем же `nthreads`.
     #[allow(clippy::too_many_arguments)]
     pub fn distributed_bending(
         &self,
@@ -633,6 +653,7 @@ impl Distribution {
         nu: f64,
         u: &mut [f64],
         v: &mut [f64],
+        workspace: &mut LocalWorkspace,
         nthreads: usize,
     ) -> ProjectResult<()> {
         self.distributed_action(
@@ -641,6 +662,7 @@ impl Distribution {
             local_of_global,
             u,
             v,
+            workspace,
             nthreads,
             check_bending_material(flexural, nu),
             |i, j, values| {
@@ -649,39 +671,11 @@ impl Distribution {
         )
     }
 
-    /// distributed_viscous(ctx, grid, local_of_global, flexural, nu, u, v, nthreads)
+    /// distributed_viscous(ctx, grid, local_of_global, flexural, nu, u, v, workspace, nthreads)
     /// -> Result<(), ProjectError>
     ///
-    /// Прибавляет к локальному `v` действие вязкой изгибной формы `C_b` на `u`.
-    ///
-    /// # Arguments
-    /// - `ctx`: среда MPI. Обмены делает поток, который её создал.
-    /// - `grid`: та же тензорная сетка, по которой собран разрез.
-    /// - `local_of_global`: таблица `local_of_global` этой сетки.
-    /// - `flexural`: изгибная жёсткость `D`. Положительная.
-    /// - `nu`: коэффициент Пуассона. Лежит в `(-1, 1/2)`.
-    /// - `u`: локальная скорость. Сначала места `owned`, затем места `halo`.
-    /// - `v`: локальная сила той же длины. Силы прибавляются к ней.
-    /// - `nthreads`: число кусков Rayon. Не меньше 1.
-    ///
-    /// # Description
-    /// Те же четыре шага, что у `distributed_bending`: `exchange_halo`,
-    /// куски Rayon, сложение буферов, `return_halo`. Меняется сила
-    /// прямоугольника. Кусок вызывает `element_viscous_action` на
-    /// `Rectangle::from_grid` при длине пластины `grid.lx()`. Вязкость
-    /// `η(x) = 0.02 * (1 + x / L_x)`.
-    ///
-    /// Ответ — первые `owned.len()` ячеек `v`. Хвост в скалярное произведение
-    /// не входит. Вызывающий обнуляет `v`, если нужно произведение `C_b u`
-    /// с нуля.
-    ///
-    /// Один процесс повторяет `viscous_action`. Несколько процессов отличаются
-    /// от одного не больше чем на `1e-7` относительно.
-    ///
-    /// # Returns
-    /// - `()`: свои ячейки `v` обновлены. Ошибка возвращается, если материал,
-    ///   число кусков, длина вектора или длина пластины недопустимы, или
-    ///   номер прямоугольника не лежит в локальном векторе.
+    /// Прибавляет `C_b u` к своим ячейкам `v`. Те же шаги, что у `distributed_bending`,
+    /// сила прямоугольника — `element_viscous_action`, `η(x) = 0.02 (1 + x / L_x)`.
     #[allow(clippy::too_many_arguments)]
     pub fn distributed_viscous(
         &self,
@@ -692,6 +686,7 @@ impl Distribution {
         nu: f64,
         u: &mut [f64],
         v: &mut [f64],
+        workspace: &mut LocalWorkspace,
         nthreads: usize,
     ) -> ProjectResult<()> {
         let lx = grid.lx();
@@ -711,6 +706,7 @@ impl Distribution {
             local_of_global,
             u,
             v,
+            workspace,
             nthreads,
             parameters,
             |i, j, values| {
@@ -718,6 +714,54 @@ impl Distribution {
                 element_viscous_action(rectangle, lx, flexural, nu, values)
             },
         )
+    }
+
+    /// prepare(grid, nthreads) -> Result<LocalWorkspace, ProjectError>
+    ///
+    /// Один раз записывает нули в буферы кусков. Поток куска закреплён за своим
+    /// процессором и дальше сам обнуляет и заполняет свой буфер.
+    pub fn prepare(&self, grid: &Grid, nthreads: usize) -> ProjectResult<LocalWorkspace> {
+        if nthreads == 0 {
+            return Err(ProjectError::InvalidArgs(
+                "число кусков должно быть положительным".into(),
+            ));
+        }
+
+        let element_count = self.elements.len() * grid.n_y();
+        let chunk_count = nthreads.min(element_count);
+
+        if chunk_count == 0 {
+            return Ok(LocalWorkspace {
+                partials: Vec::new(),
+                force: Vec::new(),
+            });
+        }
+
+        let cores = available_cores()?;
+
+        let owned_len = self.owned.len();
+        let local_len = owned_len + self.halo.len();
+        let mut force = vec![0.0; local_len];
+
+        let partials = std::thread::scope(|scope| {
+            let (owned, halo) = force.split_at_mut(owned_len);
+            let owned_parts = cut_chunks(owned, chunk_count);
+            let mut workers = Vec::with_capacity(chunk_count);
+
+            for (chunk, force_chunk) in owned_parts.into_iter().enumerate() {
+                let core = cores[chunk % cores.len()];
+                workers.push(scope.spawn(move || -> ProjectResult<Vec<f64>> {
+                    pin_chunk(core, chunk)?;
+                    write_zeros(force_chunk);
+                    Ok(touch_zeros(local_len))
+                }));
+            }
+
+            write_zeros(halo);
+            join_results(workers)
+        })?;
+
+        Ok(LocalWorkspace { partials, force })
     }
 }
 
@@ -809,6 +853,27 @@ mod tests {
         let element_dofs = grid.element_dofs(2, 0).unwrap();
         assert!(table[element_dofs[0]].unwrap() >= rank1.owned.len());
         assert!(table[element_dofs[4]].unwrap() < rank1.owned.len());
+    }
+
+    #[test]
+    fn prepare_keeps_one_buffer_per_chunk() {
+        let grid = stage_one();
+        let rank1 = Distribution::new(&grid, 1, 2).unwrap();
+        let workspace = rank1.prepare(&grid, 3).unwrap();
+        let chunks = 3.min(rank1.elements.len() * grid.n_y());
+        let local_len = rank1.owned.len() + rank1.halo.len();
+        assert_eq!(workspace.partials.len(), chunks);
+        assert!(workspace.partials.iter().all(|partial| {
+            partial.len() == local_len && partial.iter().all(|value| *value == 0.0)
+        }));
+        assert_eq!(workspace.force.len(), local_len);
+        assert!(workspace.force.iter().all(|value| *value == 0.0));
+
+        let idle = Distribution::new(&grid, 4, 5).unwrap();
+        let empty = idle.prepare(&grid, 2).unwrap();
+        assert!(empty.partials.is_empty());
+        assert!(empty.force.is_empty());
+        assert!(rank1.prepare(&grid, 0).is_err());
     }
 
     #[test]
@@ -993,32 +1058,36 @@ mod tests {
         for &nthreads in &[1usize, 3] {
             ok &= matches_serial(
                 &dist,
+                grid,
                 &table,
                 &global_u,
                 &serial_bending,
-                true,
                 nthreads,
-                |u, v, threads| {
-                    dist.distributed_bending(ctx, grid, &table, 1.0, 0.3, u, v, threads)
+                |u, v, workspace, threads| {
+                    dist.distributed_bending(ctx, grid, &table, 1.0, 0.3, u, v, workspace, threads)
                 },
             );
             ok &= matches_serial(
                 &dist,
+                grid,
                 &table,
                 &global_u,
                 &serial_viscous,
-                false,
                 nthreads,
-                |u, v, threads| {
-                    dist.distributed_viscous(ctx, grid, &table, 1.0, 0.3, u, v, threads)
+                |u, v, workspace, threads| {
+                    dist.distributed_viscous(ctx, grid, &table, 1.0, 0.3, u, v, workspace, threads)
                 },
             );
         }
 
         let mut u = scatter_global(&dist, &table, &global_u);
         let mut v = vec![0.0; dist.owned.len() + dist.halo.len()];
+        let mut empty = LocalWorkspace {
+            partials: Vec::new(),
+            force: Vec::new(),
+        };
         ok &= dist
-            .distributed_bending(ctx, grid, &table, 1.0, 0.3, &mut u, &mut v, 0)
+            .distributed_bending(ctx, grid, &table, 1.0, 0.3, &mut u, &mut v, &mut empty, 0)
             .is_err();
         ctx.allreduce_sum(if ok { 0.0 } else { 1.0 }) == 0.0
     }
@@ -1035,16 +1104,20 @@ mod tests {
 
     fn matches_serial(
         dist: &Distribution,
+        grid: &Grid,
         table: &[Option<usize>],
         global_u: &[f64],
         serial: &[f64],
-        preserve_halo: bool,
         nthreads: usize,
-        mut action: impl FnMut(&mut [f64], &mut [f64], usize) -> ProjectResult<()>,
+        mut action: impl FnMut(&mut [f64], &mut [f64], &mut LocalWorkspace, usize) -> ProjectResult<()>,
     ) -> bool {
         let mut u = scatter_global(dist, table, global_u);
         let mut v = vec![1.0; dist.owned.len() + dist.halo.len()];
-        if action(&mut u, &mut v, nthreads).is_err() {
+        let mut workspace = match dist.prepare(grid, nthreads) {
+            Ok(workspace) => workspace,
+            Err(_) => return false,
+        };
+        if action(&mut u, &mut v, &mut workspace, nthreads).is_err() {
             return false;
         }
         let owned_matches = dist.owned.iter().enumerate().all(|(slot, &global)| {
@@ -1052,8 +1125,7 @@ mod tests {
             let scale = 1.0_f64.max(want.abs());
             (v[slot] - want).abs() <= 1e-7 * scale
         });
-        let halo_kept =
-            !preserve_halo || v.iter().skip(dist.owned.len()).all(|value| *value == 1.0);
+        let halo_kept = v.iter().skip(dist.owned.len()).all(|value| *value == 1.0);
         owned_matches && halo_kept
     }
 }

@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 clap = "4.6.7"
+core_affinity = "0.8.3"
 mpi = "0.8.2"
 rayon = "1.12.0"
 thiserror = "2.0.21"
