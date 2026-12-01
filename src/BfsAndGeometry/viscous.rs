@@ -8,7 +8,7 @@ use crate::BfsAndGeometry::bending::{LocalMatrix, material};
 use crate::BfsAndGeometry::bfs::{GAUSS_POINTS, GAUSS_WEIGHTS, basis_at};
 use crate::errors::{ProjectError, ProjectResult};
 
-fn mul3(q: &[[f64; 3]; 3], b: &[f64; 3]) -> [f64; 3] {
+fn matvec3(q: &[[f64; 3]; 3], b: &[f64; 3]) -> [f64; 3] {
     std::array::from_fn(|i| q[i][0] * b[0] + q[i][1] * b[1] + q[i][2] * b[2])
 }
 
@@ -89,7 +89,7 @@ pub fn viscous_matrix(
             let viscosity = eta_val(x, lx)?;
             let weight = wa * wb * hx * hy * viscosity;
             for (s, bs) in basis.b.iter().enumerate() {
-                let qb = mul3(&q, bs);
+                let qb = matvec3(&q, bs);
                 for (r, br) in basis.b.iter().enumerate().take(s + 1) {
                     let value = weight * dot3(br, &qb);
                     k[r][s] += value;
@@ -102,6 +102,68 @@ pub fn viscous_matrix(
     }
     let diagonal = std::array::from_fn(|r| k[r][r]);
     Ok((k, diagonal))
+}
+
+/// element_viscous_action(x0, hx, hy, lx, flexural, nu, u) -> Result<\[f64; 16\], ProjectError>
+///
+/// Вязкая сила одного прямоугольника без хранения матрицы элемента.
+///
+/// # Arguments
+/// - `x0`: левый край прямоугольника.
+/// - `hx`: ширина элемента. Конечная и положительная.
+/// - `hy`: высота элемента. Конечная и положительная.
+/// - `lx`: длина всей пластины. Конечная и положительная.
+/// - `flexural`: изгибная жёсткость `D`. Положительная.
+/// - `nu`: коэффициент Пуассона. Лежит в `(-1, 1/2)`.
+/// - `u`: шестнадцать степеней свободы прямоугольника.
+///
+/// # Description
+/// В каждой точке Гаусса кривизна `u` умножается на `Q`.
+/// Результат сворачивается с каждой кривизной базиса и накапливается
+/// с весом Гаусса, площадью элемента и вязкостью `eta(x) = 0.02 * (1 + x / lx)`,
+/// где `x = x0 + xi * hx`. Произведение совпадает с `viscous_matrix * u`.
+///
+/// # Returns
+/// - `[f64; 16]`: сила элемента в локальном порядке степеней свободы.
+///
+/// # Example
+/// ```
+/// use plate_bending::BfsAndGeometry::viscous::element_viscous_action;
+///
+/// let force = element_viscous_action(0.0, 1.0, 1.0, 1.0, 1.0, 0.3, &[0.0; 16]).unwrap();
+/// assert!(force.iter().all(|value| *value == 0.0));
+/// ```
+pub fn element_viscous_action(
+    x0: f64,
+    hx: f64,
+    hy: f64,
+    lx: f64,
+    flexural: f64,
+    nu: f64,
+    u: &[f64; 16],
+) -> ProjectResult<[f64; 16]> {
+    check_material(flexural, nu)?;
+    let q_matrix = material(flexural, nu);
+    let mut force = [0.0; 16];
+    for (&xi, &wa) in GAUSS_POINTS.iter().zip(&GAUSS_WEIGHTS) {
+        for (&eta_g, &wb) in GAUSS_POINTS.iter().zip(&GAUSS_WEIGHTS) {
+            let basis = basis_at(xi, eta_g, hx, hy)?;
+            let mut curvature = [0.0; 3];
+            for (coeff, curvature_s) in u.iter().zip(&basis.b) {
+                for c in 0..3 {
+                    curvature[c] += coeff * curvature_s[c];
+                }
+            }
+            let q_curvature = matvec3(&q_matrix, &curvature);
+            let x = x0 + xi * hx;
+            let viscosity = eta_val(x, lx)?;
+            let weight = wa * wb * hx * hy * viscosity;
+            for (force_r, basis_curvature) in force.iter_mut().zip(&basis.b) {
+                *force_r += weight * dot3(basis_curvature, &q_curvature);
+            }
+        }
+    }
+    Ok(force)
 }
 
 #[cfg(test)]
@@ -157,5 +219,17 @@ mod tests {
     fn shifted_rectangle_uses_physical_x() {
         let (k, _) = viscous_matrix(0.2, 0.3, 0.25, 1.0, 1.0, 0.3).unwrap();
         assert!(close(k[0][0], 18789.0 / 4375.0, 1e-12));
+    }
+
+    #[test]
+    fn stored_matrix_and_gauss_action_agree() {
+        let (x0, hx, hy, lx) = (0.2, 0.3, 0.25, 1.0);
+        let (k, _) = viscous_matrix(x0, hx, hy, lx, 1.0, 0.3).unwrap();
+        let u: [f64; 16] = std::array::from_fn(|r| ((r * 7 + 3) % 11) as f64 - 5.0);
+        let stored = mat_vec(&k, &u);
+        let on_the_fly = element_viscous_action(x0, hx, hy, lx, 1.0, 0.3, &u).unwrap();
+        for (a, b) in stored.iter().zip(on_the_fly) {
+            assert!(close(*a, b, 1e-12));
+        }
     }
 }
