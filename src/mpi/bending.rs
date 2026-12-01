@@ -87,6 +87,41 @@ fn scatter(local: &mut [f64], slots: &[usize], values: &[f64]) {
     }
 }
 
+fn accumulate(local: &mut [f64], slots: &[usize], values: &[f64]) {
+    for (&index, &value) in slots.iter().zip(values) {
+        local[index] += value;
+    }
+}
+
+/// Приём выставляется раньше отправки. Оба `WaitGuard` живут до конца области,
+/// поэтому ожидание начинается, когда оба запроса уже есть.
+fn exchange_buffers(
+    ctx: &Context,
+    recv_from: Option<i32>,
+    send_to: Option<i32>,
+    recv: &mut [f64],
+    send: &[f64],
+    tag: i32,
+) {
+    mpi::request::scope(|scope| {
+        let receiving = recv_from.map(|rank| {
+            WaitGuard::from(
+                ctx.world
+                    .process_at_rank(rank)
+                    .immediate_receive_into_with_tag(scope, recv, tag),
+            )
+        });
+        let sending = send_to.map(|rank| {
+            WaitGuard::from(
+                ctx.world
+                    .process_at_rank(rank)
+                    .immediate_send_with_tag(scope, send, tag),
+            )
+        });
+        let _wait = (receiving, sending);
+    });
+}
+
 impl Distribution {
     /// distribution(grid, rank, nprocs) -> Result<Distribution, ProjectError>
     ///
@@ -238,8 +273,8 @@ impl Distribution {
     /// Ранг отправляет его в порядке `to_right.global` и принимает в хвост
     /// `local` то, что левый сосед прислал в порядке `from_left.global`.
     /// Приём выставляется раньше отправки, и оба запроса завершает `WaitGuard`
-    /// в конце одной области. Метка `31` принадлежит только этому обмену:
-    /// силы с ореола вернутся владельцу с другой меткой.
+    /// в конце одной области. Метка `31` принадлежит только этому обмену.
+    /// Силы с ореола возвращает `return_halo` с меткой `32`.
     ///
     /// Ранг без левого и без правого соседа ничего не передаёт.
     ///
@@ -281,26 +316,91 @@ impl Distribution {
 
         let send = gather(local, &send_slots);
         let mut recv = vec![0.0_f64; recv_slots.len()];
-
-        mpi::request::scope(|scope| {
-            let receiving = self.from_left.as_ref().map(|left| {
-                WaitGuard::from(
-                    ctx.world
-                        .process_at_rank(left.rank)
-                        .immediate_receive_into_with_tag(scope, &mut recv[..], HALO_TAG),
-                )
-            });
-            let sending = self.to_right.as_ref().map(|right| {
-                WaitGuard::from(
-                    ctx.world
-                        .process_at_rank(right.rank)
-                        .immediate_send_with_tag(scope, &send[..], HALO_TAG),
-                )
-            });
-            let _wait = (receiving, sending);
-        });
-
+        exchange_buffers(
+            ctx,
+            self.from_left.as_ref().map(|left| left.rank),
+            self.to_right.as_ref().map(|right| right.rank),
+            &mut recv,
+            &send,
+            HALO_TAG,
+        );
         scatter(local, &recv_slots, &recv);
+        Ok(())
+    }
+
+    /// return_halo(ctx, local_of_global, local) -> Result<(), ProjectError>
+    ///
+    /// Возвращает владельцу силы, которые прямоугольники насчитали на чужих узлах.
+    ///
+    /// # Arguments
+    /// - `ctx`: среда MPI. Вызов делает поток, который её создал.
+    /// - `local_of_global`: таблица `local_of_global` той же сетки.
+    /// - `local`: локальный вектор силы. Сначала места `owned`, затем места `halo`.
+    ///
+    /// # Description
+    /// Обмен идёт только влево, навстречу `exchange_halo`. Хвост `local` — силы
+    /// ореола. Они копируются в непрерывный буфер и уходят левому соседу в
+    /// порядке `from_left.global`. Сосед принимает сообщение в порядке
+    /// `to_right.global` и прибавляет каждое значение к своей ячейке:
+    /// `local[index] += value`. Заменять ячейку нельзя: у владельца уже лежит
+    /// вклад его собственных прямоугольников.
+    ///
+    /// Приём выставляется раньше отправки, оба запроса завершает `WaitGuard`.
+    /// Метка `32`. Метка `31` остаётся у `exchange_halo`.
+    ///
+    /// Ранг без левого и без правого соседа ничего не передаёт. На двух
+    /// процессах ранг 1 отдаёт силы столбца узлов `2`, ранг 0 прибавляет их
+    /// к своим.
+    ///
+    /// # Returns
+    /// - `()`: принятые силы прибавлены к своим неизвестным. Ошибка
+    ///   возвращается, если длина `local` не равна `owned.len() + halo.len()`
+    ///   или номер обмена не лежит в своей половине. Отправка читает хвост
+    ///   `owned.len()..`, приём прибавляет к местам из `0..owned.len()`.
+    pub fn return_halo(
+        &self,
+        ctx: &Context,
+        local_of_global: &[Option<usize>],
+        local: &mut [f64],
+    ) -> ProjectResult<()> {
+        const RETURN_TAG: i32 = 32;
+
+        ctx.assert_thread();
+
+        let owned_len = self.owned.len();
+        let expected = owned_len + self.halo.len();
+        if local.len() != expected {
+            return Err(ProjectError::DimensionMismatch(format!(
+                "ожидалось {expected} локальных значений, получено {}",
+                local.len()
+            )));
+        }
+
+        if self.from_left.is_none() && self.to_right.is_none() {
+            return Ok(());
+        }
+
+        let send_slots = match &self.from_left {
+            Some(left) => local_slots(left, local_of_global, owned_len..expected)?,
+            None => Vec::new(),
+        };
+        let recv_slots = match &self.to_right {
+            Some(right) => local_slots(right, local_of_global, 0..owned_len)?,
+            None => Vec::new(),
+        };
+
+        let send = gather(local, &send_slots);
+        let mut recv = vec![0.0_f64; recv_slots.len()];
+        exchange_buffers(
+            ctx,
+            self.to_right.as_ref().map(|right| right.rank),
+            self.from_left.as_ref().map(|left| left.rank),
+            &mut recv,
+            &send,
+            RETURN_TAG,
+        );
+        accumulate(local, &recv_slots, &recv);
+
         Ok(())
     }
 }
@@ -396,7 +496,7 @@ mod tests {
     }
 
     #[test]
-    fn exchange_halo_copies_the_interface_and_checks_the_vector() {
+    fn halo_messages_move_the_interface_and_check_the_vectors() {
         let ctx = Context::initialize().expect("MPI");
         let grid = stage_one();
         let dist = Distribution::new(&grid, ctx.rank(), ctx.size()).unwrap();
@@ -438,8 +538,64 @@ mod tests {
             local[slot] = global as f64;
         }
         let exchanged = dist.exchange_halo(&ctx, &table, &mut local);
+
+        let mut force_too_long = vec![0.0; dist.owned.len() + dist.halo.len() + 1];
+        let force_length_error = dist.return_halo(&ctx, &table, &mut force_too_long);
+
+        let outside_halo = Distribution {
+            elements: 0..0,
+            owned: vec![0],
+            halo: vec![1],
+            from_left: Some(NeighborDofs {
+                rank: ctx.rank(),
+                global: vec![1],
+            }),
+            to_right: None,
+        };
+        let mut outside_halo_local = vec![0.0, 0.0];
+        let outside_halo_error =
+            outside_halo.return_halo(&ctx, &[Some(1), Some(0)], &mut outside_halo_local);
+
+        let force_outside_owned = Distribution {
+            elements: 0..0,
+            owned: vec![0],
+            halo: vec![1],
+            from_left: None,
+            to_right: Some(NeighborDofs {
+                rank: ctx.rank(),
+                global: vec![0],
+            }),
+        };
+        let mut force_owned_local = vec![0.0, 0.0];
+        let force_outside_owned_error =
+            force_outside_owned.return_halo(&ctx, &[Some(1), Some(0)], &mut force_owned_local);
+
+        let force_missing = Distribution {
+            elements: 0..0,
+            owned: vec![0],
+            halo: vec![1],
+            from_left: Some(NeighborDofs {
+                rank: ctx.rank(),
+                global: vec![1],
+            }),
+            to_right: None,
+        };
+        let mut force_missing_local = vec![0.0, 0.0];
+        let force_missing_error =
+            force_missing.return_halo(&ctx, &[Some(0), None], &mut force_missing_local);
+
+        const OWN: f64 = 10.0;
+        let mut force = vec![0.0; dist.owned.len() + dist.halo.len()];
+        for value in force.iter_mut().take(dist.owned.len()) {
+            *value = OWN;
+        }
+        for (offset, &global) in dist.halo.iter().enumerate() {
+            force[dist.owned.len() + offset] = global as f64;
+        }
+        let returned = dist.return_halo(&ctx, &table, &mut force);
         let owned = dist.owned.clone();
         let halo = dist.halo.clone();
+        let interface = dist.to_right.as_ref().map(|right| right.global.clone());
         drop(ctx);
 
         assert!(matches!(
@@ -457,6 +613,34 @@ mod tests {
         }
         for (offset, &global) in halo.iter().enumerate() {
             assert_eq!(local[owned.len() + offset], global as f64);
+        }
+
+        assert!(matches!(
+            force_length_error,
+            Err(ProjectError::DimensionMismatch(_))
+        ));
+        assert!(matches!(
+            outside_halo_error,
+            Err(ProjectError::OutOfBounds(_))
+        ));
+        assert!(matches!(
+            force_outside_owned_error,
+            Err(ProjectError::OutOfBounds(_))
+        ));
+        assert!(matches!(
+            force_missing_error,
+            Err(ProjectError::OutOfBounds(_))
+        ));
+        returned.unwrap();
+        for (slot, &global) in owned.iter().enumerate() {
+            let expected = match &interface {
+                Some(globals) if globals.binary_search(&global).is_ok() => OWN + global as f64,
+                _ => OWN,
+            };
+            assert_eq!(force[slot], expected);
+        }
+        for (offset, &global) in halo.iter().enumerate() {
+            assert_eq!(force[owned.len() + offset], global as f64);
         }
     }
 }
