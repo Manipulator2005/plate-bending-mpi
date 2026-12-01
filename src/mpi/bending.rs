@@ -3,8 +3,11 @@
 //! Списки строятся один раз до шагов по времени. Значения прогиба в них не хранятся:
 //! одни и те же номера служат и жёсткости, и вязкости.
 
+use super::Context;
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
+use mpi::request::WaitGuard;
+use mpi::traits::*;
 
 /// Полоса одного ранга: свои прямоугольники, свои неизвестные и обмен с соседями.
 /// Локальный вектор короче: сначала номера из `owned`, затем номера из `halo`.
@@ -32,6 +35,56 @@ pub struct NeighborDofs {
     pub rank: i32,
     /// Глобальные номера в порядке передачи, по возрастанию.
     pub global: Vec<usize>,
+}
+
+/// Четыре неизвестных каждого узла в указанных столбцах, по строкам.
+fn dofs_of_node_columns(
+    grid: &Grid,
+    node_columns: std::ops::RangeInclusive<usize>,
+) -> ProjectResult<Vec<usize>> {
+    let mut global_dofs = Vec::new();
+    for row in 0..=grid.n_y() {
+        for node_column in node_columns.clone() {
+            global_dofs.extend(grid.node_dofs(node_column, row)?);
+        }
+    }
+    Ok(global_dofs)
+}
+
+/// Места `neighbor.global` в локальном векторе. Каждое место обязано лежать в `allowed`.
+fn local_slots(
+    neighbor: &NeighborDofs,
+    local_of_global: &[Option<usize>],
+    allowed: std::ops::Range<usize>,
+) -> ProjectResult<Vec<usize>> {
+    neighbor
+        .global
+        .iter()
+        .map(|&global| {
+            local_of_global
+                .get(global)
+                .copied()
+                .flatten()
+                .filter(|index| allowed.contains(index))
+                .ok_or_else(|| {
+                    ProjectError::OutOfBounds(format!(
+                        "глобальный номер {global} не отображается \
+                         в локальный диапазон {allowed:?}"
+                    ))
+                })
+        })
+        .collect()
+}
+
+/// Непрерывная копия выбранных мест. Стыковой столбец в локальном векторе не подряд.
+fn gather(local: &[f64], slots: &[usize]) -> Vec<f64> {
+    slots.iter().map(|&index| local[index]).collect()
+}
+
+fn scatter(local: &mut [f64], slots: &[usize], values: &[f64]) {
+    for (&index, &value) in slots.iter().zip(values) {
+        local[index] = value;
+    }
 }
 
 impl Distribution {
@@ -93,22 +146,11 @@ impl Distribution {
         let extra_columns = nx % n_strips;
         let start = rank_index * columns_per_strip + rank_index.min(extra_columns);
         let end = start + columns_per_strip + usize::from(rank_index < extra_columns);
-
-        let dofs_of_node_columns = |node_columns: std::ops::RangeInclusive<usize>| {
-            let mut global_dofs = Vec::new();
-            for row in 0..=grid.n_y() {
-                for node_column in node_columns.clone() {
-                    global_dofs.extend(grid.node_dofs(node_column, row)?);
-                }
-            }
-            Ok::<_, ProjectError>(global_dofs)
-        };
-
         let first_owned = start + usize::from(rank_index > 0);
-        let owned = dofs_of_node_columns(first_owned..=end)?;
+        let owned = dofs_of_node_columns(grid, first_owned..=end)?;
 
         let halo = if rank_index > 0 {
-            dofs_of_node_columns(start..=start)?
+            dofs_of_node_columns(grid, start..=start)?
         } else {
             Vec::new()
         };
@@ -121,7 +163,7 @@ impl Distribution {
         let to_right = if rank_index + 1 < n_strips {
             Some(NeighborDofs {
                 rank: rank + 1,
-                global: dofs_of_node_columns(end..=end)?,
+                global: dofs_of_node_columns(grid, end..=end)?,
             })
         } else {
             None
@@ -180,11 +222,93 @@ impl Distribution {
 
         Ok(table)
     }
+
+    /// exchange_halo(ctx, local_of_global, local) -> Result<(), ProjectError>
+    ///
+    /// Передаёт правому соседу значения своих стыковых неизвестных.
+    ///
+    /// # Arguments
+    /// - `ctx`: среда MPI. Вызов делает поток, который её создал.
+    /// - `local_of_global`: таблица `local_of_global` той же сетки.
+    /// - `local`: локальный вектор. Сначала места `owned`, затем места `halo`.
+    ///
+    /// # Description
+    /// Обмен идёт только вправо. Стыковые значения сначала копируются в
+    /// непрерывный буфер: в локальном векторе столбец узлов не стоит подряд.
+    /// Ранг отправляет его в порядке `to_right.global` и принимает в хвост
+    /// `local` то, что левый сосед прислал в порядке `from_left.global`.
+    /// Приём выставляется раньше отправки, и оба запроса завершает `WaitGuard`
+    /// в конце одной области. Метка `31` принадлежит только этому обмену:
+    /// силы с ореола вернутся владельцу с другой меткой.
+    ///
+    /// Ранг без левого и без правого соседа ничего не передаёт.
+    ///
+    /// # Returns
+    /// - `()`: хвост `local` заполнен принятыми значениями. Ошибка
+    ///   возвращается, если длина `local` не равна `owned.len() + halo.len()`
+    ///   или номер обмена не лежит в своей половине локального вектора.
+    pub fn exchange_halo(
+        &self,
+        ctx: &Context,
+        local_of_global: &[Option<usize>],
+        local: &mut [f64],
+    ) -> ProjectResult<()> {
+        const HALO_TAG: i32 = 31;
+
+        ctx.assert_thread();
+
+        let owned_len = self.owned.len();
+        let expected = owned_len + self.halo.len();
+        if local.len() != expected {
+            return Err(ProjectError::DimensionMismatch(format!(
+                "ожидалось {expected} локальных значений, получено {}",
+                local.len()
+            )));
+        }
+
+        if self.from_left.is_none() && self.to_right.is_none() {
+            return Ok(());
+        }
+
+        let send_slots = match &self.to_right {
+            Some(right) => local_slots(right, local_of_global, 0..owned_len)?,
+            None => Vec::new(),
+        };
+        let recv_slots = match &self.from_left {
+            Some(left) => local_slots(left, local_of_global, owned_len..expected)?,
+            None => Vec::new(),
+        };
+
+        let send = gather(local, &send_slots);
+        let mut recv = vec![0.0_f64; recv_slots.len()];
+
+        mpi::request::scope(|scope| {
+            let receiving = self.from_left.as_ref().map(|left| {
+                WaitGuard::from(
+                    ctx.world
+                        .process_at_rank(left.rank)
+                        .immediate_receive_into_with_tag(scope, &mut recv[..], HALO_TAG),
+                )
+            });
+            let sending = self.to_right.as_ref().map(|right| {
+                WaitGuard::from(
+                    ctx.world
+                        .process_at_rank(right.rank)
+                        .immediate_send_with_tag(scope, &send[..], HALO_TAG),
+                )
+            });
+            let _wait = (receiving, sending);
+        });
+
+        scatter(local, &recv_slots, &recv);
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::errors::ProjectError;
 
     fn stage_one() -> Grid {
         Grid::new(&[0.0, 0.2, 0.5, 0.8, 1.0], &[0.0, 0.25, 0.5, 0.75, 1.0]).unwrap()
@@ -269,5 +393,70 @@ mod tests {
         let element_dofs = grid.element_dofs(2, 0).unwrap();
         assert!(table[element_dofs[0]].unwrap() >= rank1.owned.len());
         assert!(table[element_dofs[4]].unwrap() < rank1.owned.len());
+    }
+
+    #[test]
+    fn exchange_halo_copies_the_interface_and_checks_the_vector() {
+        let ctx = Context::initialize().expect("MPI");
+        let grid = stage_one();
+        let dist = Distribution::new(&grid, ctx.rank(), ctx.size()).unwrap();
+        let table = dist.local_of_global(grid.n_dofs()).unwrap();
+
+        let mut too_long = vec![0.0; dist.owned.len() + dist.halo.len() + 1];
+        let length_error = dist.exchange_halo(&ctx, &table, &mut too_long);
+
+        let owned_len = 1;
+        let outside_owned = Distribution {
+            elements: 0..0,
+            owned: vec![0],
+            halo: vec![1],
+            from_left: None,
+            to_right: Some(NeighborDofs {
+                rank: ctx.rank(),
+                global: vec![0],
+            }),
+        };
+        let mut outside_local = vec![0.0, 0.0];
+        let outside_owned_error =
+            outside_owned.exchange_halo(&ctx, &[Some(owned_len), Some(0)], &mut outside_local);
+
+        let missing = Distribution {
+            elements: 0..0,
+            owned: vec![0],
+            halo: vec![1],
+            from_left: Some(NeighborDofs {
+                rank: ctx.rank(),
+                global: vec![1],
+            }),
+            to_right: None,
+        };
+        let mut missing_local = vec![0.0, 0.0];
+        let missing_error = missing.exchange_halo(&ctx, &[Some(0), None], &mut missing_local);
+
+        let mut local = vec![-1.0; dist.owned.len() + dist.halo.len()];
+        for (slot, &global) in dist.owned.iter().enumerate() {
+            local[slot] = global as f64;
+        }
+        let exchanged = dist.exchange_halo(&ctx, &table, &mut local);
+        let owned = dist.owned.clone();
+        let halo = dist.halo.clone();
+        drop(ctx);
+
+        assert!(matches!(
+            length_error,
+            Err(ProjectError::DimensionMismatch(_))
+        ));
+        assert!(matches!(
+            outside_owned_error,
+            Err(ProjectError::OutOfBounds(_))
+        ));
+        assert!(matches!(missing_error, Err(ProjectError::OutOfBounds(_))));
+        exchanged.unwrap();
+        for (slot, &global) in owned.iter().enumerate() {
+            assert_eq!(local[slot], global as f64);
+        }
+        for (offset, &global) in halo.iter().enumerate() {
+            assert_eq!(local[owned.len() + offset], global as f64);
+        }
     }
 }
