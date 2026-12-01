@@ -4,9 +4,10 @@
 //! с местной вязкостью η(x, y), и применяет ту же форму к каждому
 //! прямоугольнику сетки.
 
-use crate::BfsAndGeometry::bending::{LocalMatrix, material};
+use crate::BfsAndGeometry::bending::{LocalMatrix, assemble_elements, material};
 use crate::BfsAndGeometry::bfs::{GAUSS_POINTS, GAUSS_WEIGHTS, basis_at};
 use crate::errors::{ProjectError, ProjectResult};
+use crate::grid::Grid;
 
 fn matvec3(q: &[[f64; 3]; 3], b: &[f64; 3]) -> [f64; 3] {
     std::array::from_fn(|i| q[i][0] * b[0] + q[i][1] * b[1] + q[i][2] * b[2])
@@ -166,6 +167,70 @@ pub fn element_viscous_action(
     Ok(force)
 }
 
+/// viscous_action(grid, flexural, nu, u, v, nthreads) -> Result<(), ProjectError>
+///
+/// Прибавить к `v` вязкую изгибную силу пластины на поле `u`.
+///
+/// # Arguments
+/// - `grid`: тензорная сетка прямоугольников.
+/// - `flexural`: изгибная жёсткость `D`. Положительная.
+/// - `nu`: коэффициент Пуассона. Лежит в `(-1, 1/2)`.
+/// - `u`: глобальный прогиб длины `grid.n_dofs()`.
+/// - `v`: глобальная сила. Силы элементов прибавляются к ней.
+/// - `nthreads`: число кусков Rayon. Не меньше 1.
+///
+/// # Description
+/// Каждый прямоугольник посещается один раз. Его шестнадцать степеней
+/// свободы читаются из `u`. Сила элемента считается `element_viscous_action`:
+/// левый край берётся из `x_lines[i]`, ширина и высота — из сетки, длина
+/// пластины — из `grid.lx()`. Вязкость `η(x) = 0.02 * (1 + x / L_x)`.
+/// Результат прибавляется к тем же глобальным номерам в `v`. Вызывающий
+/// обнуляет `v`, если нужно произведение `C u` с нуля.
+///
+/// # Returns
+/// - `()`: `v` обновлён. Ошибка возвращается, если длина вектора, материал или длина пластины недопустимы.
+///
+/// # Example
+/// ```
+/// use plate_bending::BfsAndGeometry::viscous::viscous_action;
+/// use plate_bending::grid::Grid;
+///
+/// let grid = Grid::new(&[0.0, 1.0], &[0.0, 1.0]).unwrap();
+/// let u = vec![0.0; grid.n_dofs()];
+/// let mut v = vec![0.0; grid.n_dofs()];
+/// viscous_action(&grid, 1.0, 0.3, &u, &mut v, 1).unwrap();
+/// assert!(v.iter().all(|value| *value == 0.0));
+/// ```
+pub fn viscous_action(
+    grid: &Grid,
+    flexural: f64,
+    nu: f64,
+    u: &[f64],
+    v: &mut [f64],
+    nthreads: usize,
+) -> ProjectResult<()> {
+    check_material(flexural, nu)?;
+    if u.len() != grid.n_dofs() {
+        return Err(ProjectError::DimensionMismatch(format!(
+            "Вязкое действие ожидает вектор u длины {}, а получило {}",
+            grid.n_dofs(),
+            u.len()
+        )));
+    }
+    assemble_elements(grid, nthreads, v, |i, j, dofs| {
+        let local = std::array::from_fn(|r| u[dofs[r]]);
+        element_viscous_action(
+            grid.x_lines()[i],
+            grid.h_xi(i)?,
+            grid.h_yi(j)?,
+            grid.lx(),
+            flexural,
+            nu,
+            &local,
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -231,5 +296,93 @@ mod tests {
         for (a, b) in stored.iter().zip(on_the_fly) {
             assert!(close(*a, b, 1e-12));
         }
+    }
+
+    fn stage_one() -> Grid {
+        Grid::new(&[0.0, 0.2, 0.5, 0.8, 1.0], &[0.0, 0.25, 0.5, 0.75, 1.0]).unwrap()
+    }
+
+    fn test_vector(n: usize) -> Vec<f64> {
+        (0..n)
+            .map(|k| ((k * 37 + 11) % 23) as f64 / 7.0 - 1.5)
+            .collect()
+    }
+
+    #[test]
+    fn global_action_equals_assembled_local_matrices() {
+        let grid = stage_one();
+        let u = test_vector(grid.n_dofs());
+        let mut v = vec![0.0; grid.n_dofs()];
+        viscous_action(&grid, 1.0, 0.3, &u, &mut v, 3).unwrap();
+        let mut expected = vec![0.0; grid.n_dofs()];
+        for j in 0..grid.n_y() {
+            for i in 0..grid.n_x() {
+                let dofs = grid.element_dofs(i, j).unwrap();
+                let (k, _) = viscous_matrix(
+                    grid.x_lines()[i],
+                    grid.h_xi(i).unwrap(),
+                    grid.h_yi(j).unwrap(),
+                    grid.lx(),
+                    1.0,
+                    0.3,
+                )
+                .unwrap();
+                let local = mat_vec(&k, &std::array::from_fn(|r| u[dofs[r]]));
+                for (&g, val) in dofs.iter().zip(local) {
+                    expected[g] += val;
+                }
+            }
+        }
+        for (a, b) in v.iter().zip(&expected) {
+            assert!(close(*a, *b, 1e-12));
+        }
+    }
+
+    #[test]
+    fn global_plane_field_gives_zero() {
+        let grid = stage_one();
+        let mut u = vec![0.0; grid.n_dofs()];
+        for (j, &y) in grid.y_lines().iter().enumerate() {
+            for (i, &x) in grid.x_lines().iter().enumerate() {
+                let dofs = grid.node_dofs(i, j).unwrap();
+                u[dofs[0]] = 1.0 + 2.0 * x - 3.0 * y;
+                u[dofs[1]] = 2.0;
+                u[dofs[2]] = -3.0;
+            }
+        }
+        let mut v = vec![0.0; grid.n_dofs()];
+        viscous_action(&grid, 1.0, 0.3, &u, &mut v, 4).unwrap();
+        assert!(v.iter().all(|value| value.abs() <= 1e-10));
+    }
+
+    #[test]
+    fn one_and_many_threads_agree() {
+        let grid = stage_one();
+        let u = test_vector(grid.n_dofs());
+        let run = |nthreads: usize| {
+            let mut v = vec![0.0; grid.n_dofs()];
+            viscous_action(&grid, 1.0, 0.3, &u, &mut v, nthreads).unwrap();
+            v
+        };
+        let v1 = run(1);
+        let norm = |x: &[f64]| x.iter().map(|a| a * a).sum::<f64>().sqrt();
+        for nthreads in [2, 3, 4, 8, 64] {
+            let vn = run(nthreads);
+            let dv: Vec<f64> = v1.iter().zip(&vn).map(|(a, b)| a - b).collect();
+            assert!(norm(&dv) <= 1e-7 * norm(&v1).max(1.0));
+        }
+    }
+
+    #[test]
+    fn action_adds_to_v_and_checks_lengths() {
+        let grid = stage_one();
+        let u = vec![0.0; grid.n_dofs()];
+        let mut v = vec![1.0; grid.n_dofs()];
+        viscous_action(&grid, 1.0, 0.3, &u, &mut v, 2).unwrap();
+        assert!(v.iter().all(|value| *value == 1.0));
+        assert!(viscous_action(&grid, 1.0, 0.3, &u[1..], &mut v, 2).is_err());
+        assert!(viscous_action(&grid, 1.0, 0.3, &u, &mut v[1..], 2).is_err());
+        assert!(viscous_action(&grid, -1.0, 0.3, &u, &mut v, 2).is_err());
+        assert!(viscous_action(&grid, 1.0, 0.3, &u, &mut v, 0).is_err());
     }
 }
