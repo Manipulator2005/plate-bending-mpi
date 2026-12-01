@@ -4,10 +4,14 @@
 //! одни и те же номера служат и жёсткости, и вязкости.
 
 use super::Context;
+use crate::BfsAndGeometry::bending::element_bending_action;
+use crate::BfsAndGeometry::viscous::{Rectangle, element_viscous_action};
+use crate::ReductionAndSolution::reduction::chunk_idx;
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
 use mpi::request::WaitGuard;
 use mpi::traits::*;
+use rayon::prelude::*;
 
 /// Полоса одного ранга: свои прямоугольники, свои неизвестные и обмен с соседями.
 /// Локальный вектор короче: сначала номера из `owned`, затем номера из `halo`.
@@ -120,6 +124,142 @@ fn exchange_buffers(
         });
         let _wait = (receiving, sending);
     });
+}
+
+fn check_bending_material(flexural: f64, nu: f64) -> ProjectResult<()> {
+    if !flexural.is_finite() || flexural <= 0.0 || !(-1.0 < nu && nu < 0.5) {
+        return Err(ProjectError::InvalidArgs(
+            "D должно быть конечным и положительным, а nu лежать в (-1, 0.5)".into(),
+        ));
+    }
+
+    Ok(())
+}
+
+/// Все ранги принимают одно решение о продолжении обмена.
+fn agree_result<T>(ctx: &Context, local: ProjectResult<T>) -> ProjectResult<T> {
+    let failed = if local.is_err() { 1.0 } else { 0.0 };
+    if ctx.allreduce_sum(failed) == 0.0 {
+        return local;
+    }
+
+    local.and_then(|_| {
+        Err(ProjectError::InvalidArgs(
+            "другой MPI-ранг сообщил об ошибке при сборке оператора".into(),
+        ))
+    })
+}
+
+fn validate_action(
+    distribution: &Distribution,
+    grid: &Grid,
+    local_of_global: &[Option<usize>],
+    u: &[f64],
+    v: &[f64],
+    nthreads: usize,
+    parameters: ProjectResult<()>,
+) -> ProjectResult<()> {
+    parameters?;
+    if nthreads == 0 {
+        return Err(ProjectError::InvalidArgs(
+            "число кусков Rayon должно быть положительным".into(),
+        ));
+    }
+
+    let owned_len = distribution.owned.len();
+    let local_len = owned_len + distribution.halo.len();
+    if u.len() != local_len || v.len() != local_len || local_of_global.len() != grid.n_dofs() {
+        return Err(ProjectError::DimensionMismatch(format!(
+            "ожидались u и v длины {local_len} и таблица длины {}, \
+             получены длины {}, {} и {}",
+            grid.n_dofs(),
+            u.len(),
+            v.len(),
+            local_of_global.len()
+        )));
+    }
+    if distribution.elements.start > distribution.elements.end
+        || distribution.elements.end > grid.n_x()
+    {
+        return Err(ProjectError::OutOfBounds(format!(
+            "полоса {:?} выходит за пределы {} столбцов элементов",
+            distribution.elements,
+            grid.n_x()
+        )));
+    }
+
+    if let Some(left) = &distribution.from_left {
+        local_slots(left, local_of_global, owned_len..local_len)?;
+    }
+    if let Some(right) = &distribution.to_right {
+        local_slots(right, local_of_global, 0..owned_len)?;
+    }
+    Ok(())
+}
+
+fn local_degrees(
+    local_of_global: &[Option<usize>],
+    local_len: usize,
+    global_dofs: &[usize; 16],
+    i: usize,
+    j: usize,
+) -> ProjectResult<[usize; 16]> {
+    let mut slots = [0; 16];
+    for (slot, &global) in slots.iter_mut().zip(global_dofs) {
+        *slot = local_of_global
+            .get(global)
+            .copied()
+            .flatten()
+            .filter(|&index| index < local_len)
+            .ok_or_else(|| {
+                ProjectError::OutOfBounds(format!(
+                    "у элемента ({i}, {j}) нет локального места \
+                     для глобального номера {global}"
+                ))
+            })?;
+    }
+    Ok(slots)
+}
+
+/// Силы своих прямоугольников. MPI не вызывается: обмен к этому моменту уже завершён.
+fn element_forces(
+    elements: std::ops::Range<usize>,
+    grid: &Grid,
+    local_of_global: &[Option<usize>],
+    u: &[f64],
+    nthreads: usize,
+    element_action: impl Fn(usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]> + Sync,
+) -> ProjectResult<Vec<f64>> {
+    let local_len = u.len();
+    let columns = elements.len();
+    let element_count = columns * grid.n_y();
+    let chunk_count = nthreads.min(element_count);
+    let buffers: ProjectResult<Vec<Vec<f64>>> = (0..chunk_count)
+        .into_par_iter()
+        .map(|chunk| {
+            let mut partial = vec![0.0; local_len];
+            for element in chunk_idx(chunk, element_count, chunk_count) {
+                let i = elements.start + element % columns;
+                let j = element / columns;
+                let global_dofs = grid.element_dofs(i, j)?;
+                let slots = local_degrees(local_of_global, local_len, &global_dofs, i, j)?;
+                let element_input = slots.map(|index| u[index]);
+                let force = element_action(i, j, &element_input)?;
+                for (index, value) in slots.into_iter().zip(force) {
+                    partial[index] += value;
+                }
+            }
+            Ok(partial)
+        })
+        .collect();
+
+    let mut force = vec![0.0; local_len];
+    for partial in buffers? {
+        for (total, value) in force.iter_mut().zip(partial) {
+            *total += value;
+        }
+    }
+    Ok(force)
 }
 
 impl Distribution {
@@ -403,6 +543,182 @@ impl Distribution {
 
         Ok(())
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn distributed_action(
+        &self,
+        ctx: &Context,
+        grid: &Grid,
+        local_of_global: &[Option<usize>],
+        u: &mut [f64],
+        v: &mut [f64],
+        nthreads: usize,
+        parameters: ProjectResult<()>,
+        element_action: impl Fn(usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]> + Sync,
+    ) -> ProjectResult<()> {
+        ctx.assert_thread();
+        let owned_len = self.owned.len();
+        agree_result(
+            ctx,
+            validate_action(self, grid, local_of_global, u, v, nthreads, parameters),
+        )?;
+        self.exchange_halo(ctx, local_of_global, u)?;
+
+        let mut force = agree_result(
+            ctx,
+            element_forces(
+                self.elements.clone(),
+                grid,
+                local_of_global,
+                u,
+                nthreads,
+                element_action,
+            ),
+        )?;
+        self.return_halo(ctx, local_of_global, &mut force)?;
+        for (output, contribution) in v[..owned_len].iter_mut().zip(&force[..owned_len]) {
+            *output += *contribution;
+        }
+        Ok(())
+    }
+
+    /// distributed_bending(ctx, grid, local_of_global, flexural, nu, u, v, nthreads)
+    /// -> Result<(), ProjectError>
+    ///
+    /// Прибавляет к локальному `v` действие изгибной жёсткости `K` на `u`.
+    ///
+    /// # Arguments
+    /// - `ctx`: среда MPI. Обмены делает поток, который её создал.
+    /// - `grid`: та же тензорная сетка, по которой собран разрез.
+    /// - `local_of_global`: таблица `local_of_global` этой сетки.
+    /// - `flexural`: изгибная жёсткость `D`. Положительная.
+    /// - `nu`: коэффициент Пуассона. Лежит в `(-1, 1/2)`.
+    /// - `u`: локальный прогиб. Сначала места `owned`, затем места `halo`.
+    /// - `v`: локальная сила той же длины. Силы прибавляются к ней.
+    /// - `nthreads`: число кусков Rayon. Не меньше 1.
+    ///
+    /// # Description
+    /// Считаются только прямоугольники столбцов `elements`, все строки `j`.
+    /// Пустой ранг прямоугольников не имеет, но всё равно входит в оба обмена,
+    /// иначе сосед зависнет.
+    ///
+    /// 1. `exchange_halo` дописывает в хвост `u` значения стыка.
+    /// 2. Потоки Rayon делят свои прямоугольники через `chunk_idx`. Кусок
+    ///    заводит буфер длины `u` и пишет туда силы `element_bending_action`.
+    ///    Шестнадцать номеров переводятся в локальные места таблицей. В одну
+    ///    ячейку пишет один кусок. Потоки MPI не вызывают.
+    /// 3. Буферы кусков прибавляются к `v`.
+    /// 4. `return_halo` возвращает хвост `v` владельцу и прибавляет его к
+    ///    его силам.
+    ///
+    /// Ответ оператора — первые `owned.len()` ячеек `v`. Хвост в скалярное
+    /// произведение не входит: сумма берётся по своим номерам, затем
+    /// `Context::allreduce_sum`. Вызывающий обнуляет `v`, если нужно
+    /// произведение `K u` с нуля.
+    ///
+    /// Один процесс повторяет `bending_action`. Несколько процессов отличаются
+    /// от одного не больше чем на `1e-7` относительно.
+    ///
+    /// # Returns
+    /// - `()`: свои ячейки `v` обновлены. Ошибка возвращается, если материал,
+    ///   число кусков или длина `u` либо `v` недопустимы, или номер
+    ///   прямоугольника не лежит в локальном векторе.
+    #[allow(clippy::too_many_arguments)]
+    pub fn distributed_bending(
+        &self,
+        ctx: &Context,
+        grid: &Grid,
+        local_of_global: &[Option<usize>],
+        flexural: f64,
+        nu: f64,
+        u: &mut [f64],
+        v: &mut [f64],
+        nthreads: usize,
+    ) -> ProjectResult<()> {
+        self.distributed_action(
+            ctx,
+            grid,
+            local_of_global,
+            u,
+            v,
+            nthreads,
+            check_bending_material(flexural, nu),
+            |i, j, values| {
+                element_bending_action(grid.h_xi(i)?, grid.h_yi(j)?, flexural, nu, values)
+            },
+        )
+    }
+
+    /// distributed_viscous(ctx, grid, local_of_global, flexural, nu, u, v, nthreads)
+    /// -> Result<(), ProjectError>
+    ///
+    /// Прибавляет к локальному `v` действие вязкой изгибной формы `C_b` на `u`.
+    ///
+    /// # Arguments
+    /// - `ctx`: среда MPI. Обмены делает поток, который её создал.
+    /// - `grid`: та же тензорная сетка, по которой собран разрез.
+    /// - `local_of_global`: таблица `local_of_global` этой сетки.
+    /// - `flexural`: изгибная жёсткость `D`. Положительная.
+    /// - `nu`: коэффициент Пуассона. Лежит в `(-1, 1/2)`.
+    /// - `u`: локальная скорость. Сначала места `owned`, затем места `halo`.
+    /// - `v`: локальная сила той же длины. Силы прибавляются к ней.
+    /// - `nthreads`: число кусков Rayon. Не меньше 1.
+    ///
+    /// # Description
+    /// Те же четыре шага, что у `distributed_bending`: `exchange_halo`,
+    /// куски Rayon, сложение буферов, `return_halo`. Меняется сила
+    /// прямоугольника. Кусок вызывает `element_viscous_action` на
+    /// `Rectangle::from_grid` при длине пластины `grid.lx()`. Вязкость
+    /// `η(x) = 0.02 * (1 + x / L_x)`.
+    ///
+    /// Ответ — первые `owned.len()` ячеек `v`. Хвост в скалярное произведение
+    /// не входит. Вызывающий обнуляет `v`, если нужно произведение `C_b u`
+    /// с нуля.
+    ///
+    /// Один процесс повторяет `viscous_action`. Несколько процессов отличаются
+    /// от одного не больше чем на `1e-7` относительно.
+    ///
+    /// # Returns
+    /// - `()`: свои ячейки `v` обновлены. Ошибка возвращается, если материал,
+    ///   число кусков, длина вектора или длина пластины недопустимы, или
+    ///   номер прямоугольника не лежит в локальном векторе.
+    #[allow(clippy::too_many_arguments)]
+    pub fn distributed_viscous(
+        &self,
+        ctx: &Context,
+        grid: &Grid,
+        local_of_global: &[Option<usize>],
+        flexural: f64,
+        nu: f64,
+        u: &mut [f64],
+        v: &mut [f64],
+        nthreads: usize,
+    ) -> ProjectResult<()> {
+        let lx = grid.lx();
+        let parameters = check_bending_material(flexural, nu).and_then(|()| {
+            if lx.is_finite() && lx > 0.0 {
+                Ok(())
+            } else {
+                Err(ProjectError::InvalidArgs(
+                    "длина пластины L_x должна быть конечной и положительной".into(),
+                ))
+            }
+        });
+
+        self.distributed_action(
+            ctx,
+            grid,
+            local_of_global,
+            u,
+            v,
+            nthreads,
+            parameters,
+            |i, j, values| {
+                let rectangle = Rectangle::from_grid(grid, i, j)?;
+                element_viscous_action(rectangle, lx, flexural, nu, values)
+            },
+        )
+    }
 }
 
 #[cfg(test)]
@@ -596,6 +912,7 @@ mod tests {
         let owned = dist.owned.clone();
         let halo = dist.halo.clone();
         let interface = dist.to_right.as_ref().map(|right| right.global.clone());
+        let actions_match = distributed_actions_match_serial(&ctx, &grid);
         drop(ctx);
 
         assert!(matches!(
@@ -642,5 +959,101 @@ mod tests {
         for (offset, &global) in halo.iter().enumerate() {
             assert_eq!(force[owned.len() + offset], global as f64);
         }
+        assert!(actions_match);
+    }
+
+    fn distributed_actions_match_serial(ctx: &Context, grid: &Grid) -> bool {
+        let dist = Distribution::new(grid, ctx.rank(), ctx.size()).unwrap();
+        let table = dist.local_of_global(grid.n_dofs()).unwrap();
+        let global_u: Vec<f64> = (0..grid.n_dofs())
+            .map(|index| ((index * 7 + 3) % 11) as f64 - 5.0)
+            .collect();
+        let mut serial_bending = vec![0.0; grid.n_dofs()];
+        crate::BfsAndGeometry::bending::bending_action(
+            grid,
+            1.0,
+            0.3,
+            &global_u,
+            &mut serial_bending,
+            1,
+        )
+        .unwrap();
+        let mut serial_viscous = vec![0.0; grid.n_dofs()];
+        crate::BfsAndGeometry::viscous::viscous_action(
+            grid,
+            1.0,
+            0.3,
+            &global_u,
+            &mut serial_viscous,
+            1,
+        )
+        .unwrap();
+
+        let mut ok = true;
+        for &nthreads in &[1usize, 3] {
+            ok &= matches_serial(
+                &dist,
+                &table,
+                &global_u,
+                &serial_bending,
+                true,
+                nthreads,
+                |u, v, threads| {
+                    dist.distributed_bending(ctx, grid, &table, 1.0, 0.3, u, v, threads)
+                },
+            );
+            ok &= matches_serial(
+                &dist,
+                &table,
+                &global_u,
+                &serial_viscous,
+                false,
+                nthreads,
+                |u, v, threads| {
+                    dist.distributed_viscous(ctx, grid, &table, 1.0, 0.3, u, v, threads)
+                },
+            );
+        }
+
+        let mut u = scatter_global(&dist, &table, &global_u);
+        let mut v = vec![0.0; dist.owned.len() + dist.halo.len()];
+        ok &= dist
+            .distributed_bending(ctx, grid, &table, 1.0, 0.3, &mut u, &mut v, 0)
+            .is_err();
+        ctx.allreduce_sum(if ok { 0.0 } else { 1.0 }) == 0.0
+    }
+
+    fn scatter_global(dist: &Distribution, table: &[Option<usize>], global: &[f64]) -> Vec<f64> {
+        let mut local = vec![0.0; dist.owned.len() + dist.halo.len()];
+        for (index, &value) in global.iter().enumerate() {
+            if let Some(slot) = table[index] {
+                local[slot] = value;
+            }
+        }
+        local
+    }
+
+    fn matches_serial(
+        dist: &Distribution,
+        table: &[Option<usize>],
+        global_u: &[f64],
+        serial: &[f64],
+        preserve_halo: bool,
+        nthreads: usize,
+        mut action: impl FnMut(&mut [f64], &mut [f64], usize) -> ProjectResult<()>,
+    ) -> bool {
+        let mut u = scatter_global(dist, table, global_u);
+        let mut v = vec![1.0; dist.owned.len() + dist.halo.len()];
+        if action(&mut u, &mut v, nthreads).is_err() {
+            return false;
+        }
+        let owned_matches = dist.owned.iter().enumerate().all(|(slot, &global)| {
+            let want = 1.0 + serial[global];
+            let scale = 1.0_f64.max(want.abs());
+            (v[slot] - want).abs() <= 1e-7 * scale
+        });
+        let halo_kept =
+            !preserve_halo || v.iter().skip(dist.owned.len()).all(|value| *value == 1.0);
+        owned_matches && halo_kept
     }
 }
