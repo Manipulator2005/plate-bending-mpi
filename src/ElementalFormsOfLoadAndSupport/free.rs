@@ -62,6 +62,7 @@ use crate::grid::Grid;
 /// .unwrap();
 /// assert!(y.iter().all(|value| *value == 0.0));
 /// ```
+#[allow(clippy::too_many_arguments)]
 pub fn apply_free(
     grid: &Grid,
     d: f64,
@@ -116,6 +117,7 @@ pub fn apply_free(
 /// с точностью до машинного нуля. Ненулевой след на границе делает вычитание настоящим.
 ///
 /// Ошибка возвращается, если `f_full.len()` не равно `grid.n_dofs()`.
+#[allow(clippy::too_many_arguments)]
 pub fn reduced_rhs(
     grid: &Grid,
     d: f64,

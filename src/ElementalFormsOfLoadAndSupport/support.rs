@@ -38,15 +38,15 @@ fn accumulate_element_support_action(
             let eta = GAUSS_POINTS[b];
             let basis = basis_at(xi, eta, hx, hy)?;
             let mut w = 0.0_f64;
-            for k in 0..16 {
-                w += u_local[k] * basis.n[k];
+            for (u_k, n_k) in u_local.iter().zip(basis.n) {
+                w += u_k * n_k;
             }
             if w == 0.0 {
                 continue;
             }
             let scale = GAUSS_WEIGHTS[a] * GAUSS_WEIGHTS[b] * area * ks * w;
-            for k in 0..16 {
-                v_local[k] += scale * basis.n[k];
+            for (v_k, n_k) in v_local.iter_mut().zip(basis.n) {
+                *v_k += scale * n_k;
             }
         }
     }
@@ -77,8 +77,8 @@ fn accumulate_element_support_diagonal(
             let eta = GAUSS_POINTS[b];
             let basis = basis_at(xi, eta, hx, hy)?;
             let scale = GAUSS_WEIGHTS[a] * GAUSS_WEIGHTS[b] * area * ks;
-            for r in 0..16 {
-                diag_local[r] += scale * basis.n[r] * basis.n[r];
+            for (diag, n) in diag_local.iter_mut().zip(basis.n) {
+                *diag += scale * n * n;
             }
         }
     }

@@ -32,9 +32,12 @@ pub enum StopStatus {
     Continue,
 }
 
+/// Применение оператора `y = A x`.
+pub type LinearAction<'a> = &'a dyn Fn(&[f64], &mut [f64]) -> ProjectResult<()>;
+
 /// Посчитать истинную невязку. Функция нужна тестам.
 pub fn compute_residual(
-    operator: &dyn Fn(&[f64], &mut [f64]) -> ProjectResult<()>,
+    operator: LinearAction<'_>,
     x: &[f64],
     b: &[f64],
     residual: &mut [f64],
@@ -121,8 +124,8 @@ pub fn stop_check(
 /// assert!(result.residual < 1e-7);
 /// ```
 pub fn pcg_solve(
-    prec: &dyn Fn(&[f64], &mut [f64]) -> ProjectResult<()>,
-    operator: &dyn Fn(&[f64], &mut [f64]) -> ProjectResult<()>,
+    prec: LinearAction<'_>,
+    operator: LinearAction<'_>,
     x: &mut [f64],
     b: &[f64],
     nthreads: usize,
@@ -137,7 +140,7 @@ pub fn pcg_solve(
             "pcg_solve needs at least one thread".into(),
         ));
     }
-    let mut iter_num = 0 as usize;
+    let mut iter_num = 0usize;
     // allocations before hot-cycle
     let mut residual = vec![0.0; x.len()];
     let mut z = vec![0.0; x.len()];

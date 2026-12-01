@@ -145,6 +145,7 @@ impl BFSbasis {
     ///     .unwrap();
     /// assert!(moments.iter().all(|value| value.abs() < 1e-10));
     /// ```
+    #[allow(clippy::too_many_arguments)]
     pub fn get_moments(
         &self,
         d: &[f64],

@@ -98,9 +98,9 @@ impl FileSession<'_> {
     pub fn read_f64_at_all(&mut self, offset: u64, values: &mut [f64]) {
         let mut bytes = vec![0u8; values.len() * 8];
         self.read_at_all(offset, &mut bytes);
-        for (slot, chunk) in values.iter_mut().zip(bytes.chunks_exact(8)) {
-            let bytes: [u8; 8] = chunk.try_into().expect("chunk of 8 bytes");
-            *slot = f64::from_le_bytes(bytes);
+        let (chunks, _) = bytes.as_chunks::<8>();
+        for (slot, chunk) in values.iter_mut().zip(chunks) {
+            *slot = f64::from_le_bytes(*chunk);
         }
     }
 

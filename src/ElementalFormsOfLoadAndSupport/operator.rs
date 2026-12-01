@@ -58,6 +58,7 @@ use crate::grid::Grid;
 /// .unwrap();
 /// assert!(v.iter().all(|value| *value == 0.0));
 /// ```
+#[allow(clippy::too_many_arguments)]
 pub fn apply_k(
     grid: &Grid,
     d: f64,

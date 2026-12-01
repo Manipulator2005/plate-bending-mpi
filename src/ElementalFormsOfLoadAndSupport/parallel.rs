@@ -232,7 +232,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        let expected = vec![1.0, 2.0, 3.0, 4.0];
+        let expected = [1.0, 2.0, 3.0, 4.0];
         for (a, b) in result.iter().zip(expected.iter()) {
             assert!((a - b).abs() < 1e-15);
         }

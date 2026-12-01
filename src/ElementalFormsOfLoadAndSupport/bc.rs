@@ -191,14 +191,13 @@ where
     let y_lines = grid.y_lines();
     let nx = grid.n_x();
     let ny = grid.n_y();
-    for i in 0..=nx {
-        for j in 0..=ny {
+    for (i, &x) in x_lines.iter().enumerate() {
+        for (j, &y) in y_lines.iter().enumerate() {
             if i == 0 || i == nx || j == 0 || j == ny {
-                let values = trace(x_lines[i], y_lines[j]);
+                let values = trace(x, y);
                 if !values.iter().all(|v| v.is_finite()) {
                     return Err(ProjectError::InvalidArgs(format!(
-                        "trace не конечен в узле ({i}, {j}) = ({}, {})",
-                        x_lines[i], y_lines[j]
+                        "trace не конечен в узле ({i}, {j}) = ({x}, {y})"
                     )));
                 }
             }

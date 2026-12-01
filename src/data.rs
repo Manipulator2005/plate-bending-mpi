@@ -122,6 +122,7 @@ impl Data {
     /// .unwrap();
     /// assert_eq!(data.q(), 1.0);
     /// ```
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         grid: Grid,
         flexural: f64,
@@ -326,7 +327,7 @@ fn check_eta(eta: &impl Fn(f64, f64) -> f64, grid: &Grid) -> ProjectResult<()> {
 
 /// Лежит ли значение на одной из линий.
 fn on_line(lines: &[f64], value: f64) -> bool {
-    lines.iter().any(|line| *line == value)
+    lines.contains(&value)
 }
 
 /// Лежит ли элемент внутри площадки.
