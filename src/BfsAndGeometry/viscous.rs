@@ -17,6 +17,20 @@ pub struct Rectangle {
     pub hy: f64,
 }
 
+impl Rectangle {
+    /// Прямоугольник столбца `i` и строки `j` сетки.
+    /// Левый край — `x_lines[i]`, ширина — `h_xi(i)`, высота — `h_yi(j)`.
+    pub fn from_grid(grid: &Grid, i: usize, j: usize) -> ProjectResult<Self> {
+        let hx = grid.h_xi(i)?;
+        let hy = grid.h_yi(j)?;
+        Ok(Self {
+            x0: grid.x_lines()[i],
+            hx,
+            hy,
+        })
+    }
+}
+
 fn matvec3(q: &[[f64; 3]; 3], b: &[f64; 3]) -> [f64; 3] {
     std::array::from_fn(|i| q[i][0] * b[0] + q[i][1] * b[1] + q[i][2] * b[2])
 }
@@ -186,7 +200,7 @@ pub fn element_viscous_action(
 /// # Description
 /// Каждый прямоугольник посещается один раз. Его шестнадцать степеней
 /// свободы читаются из `u`. Сила элемента считается `element_viscous_action`
-/// на прямоугольнике с левым краем `x_lines[i]`, шириной и высотой из сетки.
+/// на прямоугольнике `Rectangle::from_grid`.
 /// Длина пластины — `grid.lx()`. Вязкость `η(x) = 0.02 * (1 + x / L_x)`.
 /// Результат прибавляется к тем же глобальным номерам в `v`. Вызывающий
 /// обнуляет `v`, если нужно произведение `C u` с нуля.
@@ -224,11 +238,7 @@ pub fn viscous_action(
     assemble_elements(grid, nthreads, v, |i, j, dofs| {
         let local = std::array::from_fn(|r| u[dofs[r]]);
         element_viscous_action(
-            Rectangle {
-                x0: grid.x_lines()[i],
-                hx: grid.h_xi(i)?,
-                hy: grid.h_yi(j)?,
-            },
+            Rectangle::from_grid(grid, i, j)?,
             grid.lx(),
             flexural,
             nu,
@@ -340,6 +350,17 @@ mod tests {
 
     fn stage_one() -> Grid {
         Grid::new(&[0.0, 0.2, 0.5, 0.8, 1.0], &[0.0, 0.25, 0.5, 0.75, 1.0]).unwrap()
+    }
+
+    #[test]
+    fn from_grid_reads_column_and_row() {
+        let grid = stage_one();
+        let rectangle = Rectangle::from_grid(&grid, 1, 2).unwrap();
+        assert_eq!(rectangle.x0, 0.2);
+        assert_eq!(rectangle.hx, 0.3);
+        assert_eq!(rectangle.hy, 0.25);
+        assert!(Rectangle::from_grid(&grid, 4, 0).is_err());
+        assert!(Rectangle::from_grid(&grid, 0, 4).is_err());
     }
 
     fn test_vector(n: usize) -> Vec<f64> {
