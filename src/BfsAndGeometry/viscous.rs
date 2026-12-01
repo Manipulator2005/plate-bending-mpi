@@ -80,18 +80,18 @@ pub fn viscous_matrix(
     nu: f64,
 ) -> ProjectResult<(LocalMatrix, [f64; 16])> {
     check_material(flexural, nu)?;
-    let q = material(flexural, nu);
+    let q_matrix = material(flexural, nu);
     let mut k = [[0.0; 16]; 16];
     for (&xi, &wa) in GAUSS_POINTS.iter().zip(&GAUSS_WEIGHTS) {
-        for (&eta, &wb) in GAUSS_POINTS.iter().zip(&GAUSS_WEIGHTS) {
-            let basis = basis_at(xi, eta, hx, hy)?;
+        for (&eta_g, &wb) in GAUSS_POINTS.iter().zip(&GAUSS_WEIGHTS) {
+            let basis = basis_at(xi, eta_g, hx, hy)?;
             let x = x0 + xi * hx;
             let viscosity = eta_val(x, lx)?;
             let weight = wa * wb * hx * hy * viscosity;
-            for (s, bs) in basis.b.iter().enumerate() {
-                let qb = matvec3(&q, bs);
-                for (r, br) in basis.b.iter().enumerate().take(s + 1) {
-                    let value = weight * dot3(br, &qb);
+            for (s, basis_curvature_s) in basis.b.iter().enumerate() {
+                let q_curvature = matvec3(&q_matrix, basis_curvature_s);
+                for (r, basis_curvature_r) in basis.b.iter().enumerate().take(s + 1) {
+                    let value = weight * dot3(basis_curvature_r, &q_curvature);
                     k[r][s] += value;
                     if r != s {
                         k[s][r] += value;
