@@ -1,0 +1,3 @@
+[submodule "course-inmost"]
+	path = course-inmost
+	url = ssh://gitea@10.149.206.202/403-group-26-27/course-inmost.git
