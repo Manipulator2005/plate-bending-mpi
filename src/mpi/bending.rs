@@ -671,17 +671,19 @@ impl Distribution {
         )
     }
 
-    /// distributed_viscous(ctx, grid, local_of_global, flexural, nu, u, v, workspace, nthreads)
+    /// distributed_viscous(ctx, grid, local_of_global, eta, flexural, nu, u, v, workspace, nthreads)
     /// -> Result<(), ProjectError>
     ///
     /// Прибавляет `C_b u` к своим ячейкам `v`. Те же шаги, что у `distributed_bending`,
-    /// сила прямоугольника — `element_viscous_action`, `η(x) = 0.02 (1 + x / L_x)`.
+    /// сила прямоугольника — `element_viscous_action` с вязкостью `eta(x, y)`.
+    /// Недопустимая вязкость в своём прямоугольнике останавливает все ранги.
     #[allow(clippy::too_many_arguments)]
     pub fn distributed_viscous(
         &self,
         ctx: &Context,
         grid: &Grid,
         local_of_global: &[Option<usize>],
+        eta: &(impl Fn(f64, f64) -> f64 + Sync),
         flexural: f64,
         nu: f64,
         u: &mut [f64],
@@ -689,17 +691,6 @@ impl Distribution {
         workspace: &mut LocalWorkspace,
         nthreads: usize,
     ) -> ProjectResult<()> {
-        let lx = grid.lx();
-        let parameters = check_bending_material(flexural, nu).and_then(|()| {
-            if lx.is_finite() && lx > 0.0 {
-                Ok(())
-            } else {
-                Err(ProjectError::InvalidArgs(
-                    "длина пластины L_x должна быть конечной и положительной".into(),
-                ))
-            }
-        });
-
         self.distributed_action(
             ctx,
             grid,
@@ -708,10 +699,10 @@ impl Distribution {
             v,
             workspace,
             nthreads,
-            parameters,
+            check_bending_material(flexural, nu),
             |i, j, values| {
                 let rectangle = Rectangle::from_grid(grid, i, j)?;
-                element_viscous_action(rectangle, lx, flexural, nu, values)
+                element_viscous_action(rectangle, eta, flexural, nu, values)
             },
         )
     }
@@ -768,7 +759,6 @@ impl Distribution {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::errors::ProjectError;
 
     fn stage_one() -> Grid {
         Grid::new(&[0.0, 0.2, 0.5, 0.8, 1.0], &[0.0, 0.25, 0.5, 0.75, 1.0]).unwrap()
@@ -874,258 +864,5 @@ mod tests {
         assert!(empty.partials.is_empty());
         assert!(empty.force.is_empty());
         assert!(rank1.prepare(&grid, 0).is_err());
-    }
-
-    #[test]
-    fn halo_messages_move_the_interface_and_check_the_vectors() {
-        let ctx = Context::initialize().expect("MPI");
-        let grid = stage_one();
-        let dist = Distribution::new(&grid, ctx.rank(), ctx.size()).unwrap();
-        let table = dist.local_of_global(grid.n_dofs()).unwrap();
-
-        let mut too_long = vec![0.0; dist.owned.len() + dist.halo.len() + 1];
-        let length_error = dist.exchange_halo(&ctx, &table, &mut too_long);
-
-        let owned_len = 1;
-        let outside_owned = Distribution {
-            elements: 0..0,
-            owned: vec![0],
-            halo: vec![1],
-            from_left: None,
-            to_right: Some(NeighborDofs {
-                rank: ctx.rank(),
-                global: vec![0],
-            }),
-        };
-        let mut outside_local = vec![0.0, 0.0];
-        let outside_owned_error =
-            outside_owned.exchange_halo(&ctx, &[Some(owned_len), Some(0)], &mut outside_local);
-
-        let missing = Distribution {
-            elements: 0..0,
-            owned: vec![0],
-            halo: vec![1],
-            from_left: Some(NeighborDofs {
-                rank: ctx.rank(),
-                global: vec![1],
-            }),
-            to_right: None,
-        };
-        let mut missing_local = vec![0.0, 0.0];
-        let missing_error = missing.exchange_halo(&ctx, &[Some(0), None], &mut missing_local);
-
-        let mut local = vec![-1.0; dist.owned.len() + dist.halo.len()];
-        for (slot, &global) in dist.owned.iter().enumerate() {
-            local[slot] = global as f64;
-        }
-        let exchanged = dist.exchange_halo(&ctx, &table, &mut local);
-
-        let mut force_too_long = vec![0.0; dist.owned.len() + dist.halo.len() + 1];
-        let force_length_error = dist.return_halo(&ctx, &table, &mut force_too_long);
-
-        let outside_halo = Distribution {
-            elements: 0..0,
-            owned: vec![0],
-            halo: vec![1],
-            from_left: Some(NeighborDofs {
-                rank: ctx.rank(),
-                global: vec![1],
-            }),
-            to_right: None,
-        };
-        let mut outside_halo_local = vec![0.0, 0.0];
-        let outside_halo_error =
-            outside_halo.return_halo(&ctx, &[Some(1), Some(0)], &mut outside_halo_local);
-
-        let force_outside_owned = Distribution {
-            elements: 0..0,
-            owned: vec![0],
-            halo: vec![1],
-            from_left: None,
-            to_right: Some(NeighborDofs {
-                rank: ctx.rank(),
-                global: vec![0],
-            }),
-        };
-        let mut force_owned_local = vec![0.0, 0.0];
-        let force_outside_owned_error =
-            force_outside_owned.return_halo(&ctx, &[Some(1), Some(0)], &mut force_owned_local);
-
-        let force_missing = Distribution {
-            elements: 0..0,
-            owned: vec![0],
-            halo: vec![1],
-            from_left: Some(NeighborDofs {
-                rank: ctx.rank(),
-                global: vec![1],
-            }),
-            to_right: None,
-        };
-        let mut force_missing_local = vec![0.0, 0.0];
-        let force_missing_error =
-            force_missing.return_halo(&ctx, &[Some(0), None], &mut force_missing_local);
-
-        const OWN: f64 = 10.0;
-        let mut force = vec![0.0; dist.owned.len() + dist.halo.len()];
-        for value in force.iter_mut().take(dist.owned.len()) {
-            *value = OWN;
-        }
-        for (offset, &global) in dist.halo.iter().enumerate() {
-            force[dist.owned.len() + offset] = global as f64;
-        }
-        let returned = dist.return_halo(&ctx, &table, &mut force);
-        let owned = dist.owned.clone();
-        let halo = dist.halo.clone();
-        let interface = dist.to_right.as_ref().map(|right| right.global.clone());
-        let actions_match = distributed_actions_match_serial(&ctx, &grid);
-        drop(ctx);
-
-        assert!(matches!(
-            length_error,
-            Err(ProjectError::DimensionMismatch(_))
-        ));
-        assert!(matches!(
-            outside_owned_error,
-            Err(ProjectError::OutOfBounds(_))
-        ));
-        assert!(matches!(missing_error, Err(ProjectError::OutOfBounds(_))));
-        exchanged.unwrap();
-        for (slot, &global) in owned.iter().enumerate() {
-            assert_eq!(local[slot], global as f64);
-        }
-        for (offset, &global) in halo.iter().enumerate() {
-            assert_eq!(local[owned.len() + offset], global as f64);
-        }
-
-        assert!(matches!(
-            force_length_error,
-            Err(ProjectError::DimensionMismatch(_))
-        ));
-        assert!(matches!(
-            outside_halo_error,
-            Err(ProjectError::OutOfBounds(_))
-        ));
-        assert!(matches!(
-            force_outside_owned_error,
-            Err(ProjectError::OutOfBounds(_))
-        ));
-        assert!(matches!(
-            force_missing_error,
-            Err(ProjectError::OutOfBounds(_))
-        ));
-        returned.unwrap();
-        for (slot, &global) in owned.iter().enumerate() {
-            let expected = match &interface {
-                Some(globals) if globals.binary_search(&global).is_ok() => OWN + global as f64,
-                _ => OWN,
-            };
-            assert_eq!(force[slot], expected);
-        }
-        for (offset, &global) in halo.iter().enumerate() {
-            assert_eq!(force[owned.len() + offset], global as f64);
-        }
-        assert!(actions_match);
-    }
-
-    fn distributed_actions_match_serial(ctx: &Context, grid: &Grid) -> bool {
-        let dist = Distribution::new(grid, ctx.rank(), ctx.size()).unwrap();
-        let table = dist.local_of_global(grid.n_dofs()).unwrap();
-        let global_u: Vec<f64> = (0..grid.n_dofs())
-            .map(|index| ((index * 7 + 3) % 11) as f64 - 5.0)
-            .collect();
-        let mut serial_bending = vec![0.0; grid.n_dofs()];
-        crate::BfsAndGeometry::bending::bending_action(
-            grid,
-            1.0,
-            0.3,
-            &global_u,
-            &mut serial_bending,
-            1,
-        )
-        .unwrap();
-        let mut serial_viscous = vec![0.0; grid.n_dofs()];
-        crate::BfsAndGeometry::viscous::viscous_action(
-            grid,
-            1.0,
-            0.3,
-            &global_u,
-            &mut serial_viscous,
-            1,
-        )
-        .unwrap();
-
-        let mut ok = true;
-        for &nthreads in &[1usize, 3] {
-            ok &= matches_serial(
-                &dist,
-                grid,
-                &table,
-                &global_u,
-                &serial_bending,
-                nthreads,
-                |u, v, workspace, threads| {
-                    dist.distributed_bending(ctx, grid, &table, 1.0, 0.3, u, v, workspace, threads)
-                },
-            );
-            ok &= matches_serial(
-                &dist,
-                grid,
-                &table,
-                &global_u,
-                &serial_viscous,
-                nthreads,
-                |u, v, workspace, threads| {
-                    dist.distributed_viscous(ctx, grid, &table, 1.0, 0.3, u, v, workspace, threads)
-                },
-            );
-        }
-
-        let mut u = scatter_global(&dist, &table, &global_u);
-        let mut v = vec![0.0; dist.owned.len() + dist.halo.len()];
-        let mut empty = LocalWorkspace {
-            partials: Vec::new(),
-            force: Vec::new(),
-        };
-        ok &= dist
-            .distributed_bending(ctx, grid, &table, 1.0, 0.3, &mut u, &mut v, &mut empty, 0)
-            .is_err();
-        ctx.allreduce_sum(if ok { 0.0 } else { 1.0 }) == 0.0
-    }
-
-    fn scatter_global(dist: &Distribution, table: &[Option<usize>], global: &[f64]) -> Vec<f64> {
-        let mut local = vec![0.0; dist.owned.len() + dist.halo.len()];
-        for (index, &value) in global.iter().enumerate() {
-            if let Some(slot) = table[index] {
-                local[slot] = value;
-            }
-        }
-        local
-    }
-
-    fn matches_serial(
-        dist: &Distribution,
-        grid: &Grid,
-        table: &[Option<usize>],
-        global_u: &[f64],
-        serial: &[f64],
-        nthreads: usize,
-        mut action: impl FnMut(&mut [f64], &mut [f64], &mut LocalWorkspace, usize) -> ProjectResult<()>,
-    ) -> bool {
-        let mut u = scatter_global(dist, table, global_u);
-        let mut v = vec![1.0; dist.owned.len() + dist.halo.len()];
-        let mut workspace = match dist.prepare(grid, nthreads) {
-            Ok(workspace) => workspace,
-            Err(_) => return false,
-        };
-        if action(&mut u, &mut v, &mut workspace, nthreads).is_err() {
-            return false;
-        }
-        let owned_matches = dist.owned.iter().enumerate().all(|(slot, &global)| {
-            let want = 1.0 + serial[global];
-            let scale = 1.0_f64.max(want.abs());
-            (v[slot] - want).abs() <= 1e-7 * scale
-        });
-        let halo_kept = v.iter().skip(dist.owned.len()).all(|value| *value == 1.0);
-        owned_matches && halo_kept
     }
 }

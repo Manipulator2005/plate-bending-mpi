@@ -9,22 +9,24 @@ use crate::BfsAndGeometry::bfs::{GAUSS_POINTS, GAUSS_WEIGHTS, basis_at};
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
 
-/// Прямоугольник вязкой формы: левый край и размеры элемента.
+/// Прямоугольник вязкой формы: левый нижний угол и размеры элемента.
 #[derive(Clone, Copy, Debug)]
 pub struct Rectangle {
     pub x0: f64,
+    pub y0: f64,
     pub hx: f64,
     pub hy: f64,
 }
 
 impl Rectangle {
     /// Прямоугольник столбца `i` и строки `j` сетки.
-    /// Левый край — `x_lines[i]`, ширина — `h_xi(i)`, высота — `h_yi(j)`.
+    /// Угол — `(x_lines[i], y_lines[j])`, ширина — `h_xi(i)`, высота — `h_yi(j)`.
     pub fn from_grid(grid: &Grid, i: usize, j: usize) -> ProjectResult<Self> {
         let hx = grid.h_xi(i)?;
         let hy = grid.h_yi(j)?;
         Ok(Self {
             x0: grid.x_lines()[i],
+            y0: grid.y_lines()[j],
             hx,
             hy,
         })
@@ -48,34 +50,29 @@ fn check_material(flexural: f64, nu: f64) -> ProjectResult<()> {
     Ok(())
 }
 
-fn eta_val(x: f64, lx: f64) -> ProjectResult<f64> {
-    if !lx.is_finite() || lx <= 0.0 {
-        return Err(ProjectError::InvalidArgs(
-            "Длина должна быть положительной и конечной".into(),
-        ));
-    }
-    let viscosity = 0.02 * (1.0 + x / lx);
+fn viscosity_at(eta: &impl Fn(f64, f64) -> f64, x: f64, y: f64) -> ProjectResult<f64> {
+    let viscosity = eta(x, y);
     if !viscosity.is_finite() || viscosity < 0.0 {
-        return Err(ProjectError::InvalidArgs(
-            "Вязкость изгиба должна быть неотрицательной и конечной".into(),
-        ));
+        return Err(ProjectError::InvalidArgs(format!(
+            "Вязкость изгиба в точке ({x}, {y}) должна быть неотрицательной и конечной, получено {viscosity}"
+        )));
     }
     Ok(viscosity)
 }
 
-/// viscous_matrix(rectangle, lx, flexural, nu) -> Result<(LocalMatrix, \[f64; 16\]), ProjectError>
+/// viscous_matrix(rectangle, eta, flexural, nu) -> Result<(LocalMatrix, \[f64; 16\]), ProjectError>
 ///
 /// Вязкая изгибная матрица одного прямоугольника и её диагональ.
 ///
 /// # Arguments
-/// - `rectangle`: левый край `x0`, ширина `hx` и высота `hy`. Размеры конечные и положительные.
-/// - `lx`: длина всей пластины. Конечная и положительная.
+/// - `rectangle`: угол `(x0, y0)`, ширина `hx` и высота `hy`. Размеры конечные и положительные.
+/// - `eta`: вязкость изгиба `η(x, y)` в координатах пластины. Конечная и неотрицательная.
 /// - `flexural`: изгибная жёсткость `D`. Положительная.
 /// - `nu`: коэффициент Пуассона. Лежит в `(-1, 1/2)`.
 ///
 /// # Description
-/// Матрица — интеграл `eta(x) b(z)^T Q b(u)` по прямоугольнику.
-/// В точке Гаусса `x = x0 + xi * hx`, а `eta = 0.02 * (1 + x / lx)`.
+/// Матрица — интеграл `η(x, y) b(z)^T Q b(u)` по прямоугольнику.
+/// В точке Гаусса `x = x0 + xi * hx`, `y = y0 + eta_g * hy`.
 /// `Q` собирается из `D` и `nu`. Интегрирование — квадратура Гаусса
 /// по четырём узлам в каждом направлении. Матрица симметрична. Диагональ
 /// возвращается отдельно.
@@ -88,26 +85,26 @@ fn eta_val(x: f64, lx: f64) -> ProjectResult<f64> {
 /// ```
 /// use plate_bending::BfsAndGeometry::viscous::{Rectangle, viscous_matrix};
 ///
-/// let rectangle = Rectangle { x0: 0.0, hx: 1.0, hy: 1.0 };
-/// let (matrix, diagonal) = viscous_matrix(rectangle, 1.0, 1.0, 0.3).unwrap();
+/// let rectangle = Rectangle { x0: 0.0, y0: 0.0, hx: 1.0, hy: 1.0 };
+/// let eta = |x: f64, _y: f64| 0.02 * (1.0 + x);
+/// let (matrix, diagonal) = viscous_matrix(rectangle, &eta, 1.0, 0.3).unwrap();
 /// assert_eq!(matrix.len(), 16);
 /// assert!(diagonal.iter().all(|value| *value > 0.0));
 /// ```
 pub fn viscous_matrix(
     rectangle: Rectangle,
-    lx: f64,
+    eta: &impl Fn(f64, f64) -> f64,
     flexural: f64,
     nu: f64,
 ) -> ProjectResult<(LocalMatrix, [f64; 16])> {
     check_material(flexural, nu)?;
-    let Rectangle { x0, hx, hy } = rectangle;
+    let Rectangle { x0, y0, hx, hy } = rectangle;
     let q_matrix = material(flexural, nu);
     let mut k = [[0.0; 16]; 16];
     for (&xi, &wa) in GAUSS_POINTS.iter().zip(&GAUSS_WEIGHTS) {
         for (&eta_g, &wb) in GAUSS_POINTS.iter().zip(&GAUSS_WEIGHTS) {
             let basis = basis_at(xi, eta_g, hx, hy)?;
-            let x = x0 + xi * hx;
-            let viscosity = eta_val(x, lx)?;
+            let viscosity = viscosity_at(eta, x0 + xi * hx, y0 + eta_g * hy)?;
             let weight = wa * wb * hx * hy * viscosity;
             for (s, basis_curvature_s) in basis.b.iter().enumerate() {
                 let q_curvature = matvec3(&q_matrix, basis_curvature_s);
@@ -125,13 +122,13 @@ pub fn viscous_matrix(
     Ok((k, diagonal))
 }
 
-/// element_viscous_action(rectangle, lx, flexural, nu, u) -> Result<\[f64; 16\], ProjectError>
+/// element_viscous_action(rectangle, eta, flexural, nu, u) -> Result<\[f64; 16\], ProjectError>
 ///
 /// Вязкая сила одного прямоугольника без хранения матрицы элемента.
 ///
 /// # Arguments
-/// - `rectangle`: левый край `x0`, ширина `hx` и высота `hy`. Размеры конечные и положительные.
-/// - `lx`: длина всей пластины. Конечная и положительная.
+/// - `rectangle`: угол `(x0, y0)`, ширина `hx` и высота `hy`. Размеры конечные и положительные.
+/// - `eta`: вязкость изгиба `η(x, y)` в координатах пластины. Конечная и неотрицательная.
 /// - `flexural`: изгибная жёсткость `D`. Положительная.
 /// - `nu`: коэффициент Пуассона. Лежит в `(-1, 1/2)`.
 /// - `u`: шестнадцать степеней свободы прямоугольника.
@@ -139,8 +136,9 @@ pub fn viscous_matrix(
 /// # Description
 /// В каждой точке Гаусса кривизна `u` умножается на `Q`.
 /// Результат сворачивается с каждой кривизной базиса и накапливается
-/// с весом Гаусса, площадью элемента и вязкостью `eta(x) = 0.02 * (1 + x / lx)`,
-/// где `x = x0 + xi * hx`. Произведение совпадает с `viscous_matrix * u`.
+/// с весом Гаусса, площадью элемента и вязкостью `η(x, y)`,
+/// где `x = x0 + xi * hx`, `y = y0 + eta_g * hy`. Произведение совпадает
+/// с `viscous_matrix * u`.
 ///
 /// # Returns
 /// - `[f64; 16]`: сила элемента в локальном порядке степеней свободы.
@@ -149,19 +147,20 @@ pub fn viscous_matrix(
 /// ```
 /// use plate_bending::BfsAndGeometry::viscous::{Rectangle, element_viscous_action};
 ///
-/// let rectangle = Rectangle { x0: 0.0, hx: 1.0, hy: 1.0 };
-/// let force = element_viscous_action(rectangle, 1.0, 1.0, 0.3, &[0.0; 16]).unwrap();
+/// let rectangle = Rectangle { x0: 0.0, y0: 0.0, hx: 1.0, hy: 1.0 };
+/// let eta = |x: f64, _y: f64| 0.02 * (1.0 + x);
+/// let force = element_viscous_action(rectangle, &eta, 1.0, 0.3, &[0.0; 16]).unwrap();
 /// assert!(force.iter().all(|value| *value == 0.0));
 /// ```
 pub fn element_viscous_action(
     rectangle: Rectangle,
-    lx: f64,
+    eta: &impl Fn(f64, f64) -> f64,
     flexural: f64,
     nu: f64,
     u: &[f64; 16],
 ) -> ProjectResult<[f64; 16]> {
     check_material(flexural, nu)?;
-    let Rectangle { x0, hx, hy } = rectangle;
+    let Rectangle { x0, y0, hx, hy } = rectangle;
     let q_matrix = material(flexural, nu);
     let mut force = [0.0; 16];
     for (&xi, &wa) in GAUSS_POINTS.iter().zip(&GAUSS_WEIGHTS) {
@@ -174,8 +173,7 @@ pub fn element_viscous_action(
                 }
             }
             let q_curvature = matvec3(&q_matrix, &curvature);
-            let x = x0 + xi * hx;
-            let viscosity = eta_val(x, lx)?;
+            let viscosity = viscosity_at(eta, x0 + xi * hx, y0 + eta_g * hy)?;
             let weight = wa * wb * hx * hy * viscosity;
             for (force_r, basis_curvature) in force.iter_mut().zip(&basis.b) {
                 *force_r += weight * dot3(basis_curvature, &q_curvature);
@@ -185,12 +183,13 @@ pub fn element_viscous_action(
     Ok(force)
 }
 
-/// viscous_action(grid, flexural, nu, u, v, nthreads) -> Result<(), ProjectError>
+/// viscous_action(grid, eta, flexural, nu, u, v, nthreads) -> Result<(), ProjectError>
 ///
 /// Прибавить к `v` вязкую изгибную силу пластины на поле `u`.
 ///
 /// # Arguments
 /// - `grid`: тензорная сетка прямоугольников.
+/// - `eta`: вязкость изгиба `η(x, y)`, обычно `|x, y| data.eta(x, y)`.
 /// - `flexural`: изгибная жёсткость `D`. Положительная.
 /// - `nu`: коэффициент Пуассона. Лежит в `(-1, 1/2)`.
 /// - `u`: глобальный прогиб длины `grid.n_dofs()`.
@@ -201,12 +200,11 @@ pub fn element_viscous_action(
 /// Каждый прямоугольник посещается один раз. Его шестнадцать степеней
 /// свободы читаются из `u`. Сила элемента считается `element_viscous_action`
 /// на прямоугольнике `Rectangle::from_grid`.
-/// Длина пластины — `grid.lx()`. Вязкость `η(x) = 0.02 * (1 + x / L_x)`.
 /// Результат прибавляется к тем же глобальным номерам в `v`. Вызывающий
 /// обнуляет `v`, если нужно произведение `C u` с нуля.
 ///
 /// # Returns
-/// - `()`: `v` обновлён. Ошибка возвращается, если длина вектора, материал или длина пластины недопустимы.
+/// - `()`: `v` обновлён. Ошибка возвращается, если длина вектора, материал или вязкость недопустимы.
 ///
 /// # Example
 /// ```
@@ -214,13 +212,15 @@ pub fn element_viscous_action(
 /// use plate_bending::grid::Grid;
 ///
 /// let grid = Grid::new(&[0.0, 1.0], &[0.0, 1.0]).unwrap();
+/// let eta = |x: f64, _y: f64| 0.02 * (1.0 + x);
 /// let u = vec![0.0; grid.n_dofs()];
 /// let mut v = vec![0.0; grid.n_dofs()];
-/// viscous_action(&grid, 1.0, 0.3, &u, &mut v, 1).unwrap();
+/// viscous_action(&grid, &eta, 1.0, 0.3, &u, &mut v, 1).unwrap();
 /// assert!(v.iter().all(|value| *value == 0.0));
 /// ```
 pub fn viscous_action(
     grid: &Grid,
+    eta: &(impl Fn(f64, f64) -> f64 + Sync),
     flexural: f64,
     nu: f64,
     u: &[f64],
@@ -237,13 +237,7 @@ pub fn viscous_action(
     }
     assemble_elements(grid, nthreads, v, |i, j, dofs| {
         let local = std::array::from_fn(|r| u[dofs[r]]);
-        element_viscous_action(
-            Rectangle::from_grid(grid, i, j)?,
-            grid.lx(),
-            flexural,
-            nu,
-            &local,
-        )
+        element_viscous_action(Rectangle::from_grid(grid, i, j)?, eta, flexural, nu, &local)
     })
 }
 
@@ -255,6 +249,11 @@ mod tests {
         (got - want).abs() / want.abs().max(1.0) <= tol
     }
 
+    /// Вязкость второго этапа при `L_x = 1`.
+    fn stage_two_eta(x: f64, _y: f64) -> f64 {
+        0.02 * (1.0 + x)
+    }
+
     fn mat_vec(k: &LocalMatrix, u: &[f64; 16]) -> [f64; 16] {
         std::array::from_fn(|r| (0..16).map(|s| k[r][s] * u[s]).sum())
     }
@@ -264,10 +263,11 @@ mod tests {
         let (k, diag) = viscous_matrix(
             Rectangle {
                 x0: 0.0,
+                y0: 0.0,
                 hx: 1.0,
                 hy: 1.0,
             },
-            1.0,
+            &stage_two_eta,
             1.0,
             0.3,
         )
@@ -288,10 +288,11 @@ mod tests {
         let (k, _) = viscous_matrix(
             Rectangle {
                 x0: 0.0,
+                y0: 0.0,
                 hx: 1.0,
                 hy: 1.0,
             },
-            1.0,
+            &stage_two_eta,
             1.0,
             0.3,
         )
@@ -321,10 +322,11 @@ mod tests {
         let (k, _) = viscous_matrix(
             Rectangle {
                 x0: 0.2,
+                y0: 0.0,
                 hx: 0.3,
                 hy: 0.25,
             },
-            1.0,
+            &stage_two_eta,
             1.0,
             0.3,
         )
@@ -336,13 +338,14 @@ mod tests {
     fn stored_matrix_and_gauss_action_agree() {
         let rectangle = Rectangle {
             x0: 0.2,
+            y0: 0.0,
             hx: 0.3,
             hy: 0.25,
         };
-        let (k, _) = viscous_matrix(rectangle, 1.0, 1.0, 0.3).unwrap();
+        let (k, _) = viscous_matrix(rectangle, &stage_two_eta, 1.0, 0.3).unwrap();
         let u: [f64; 16] = std::array::from_fn(|r| ((r * 7 + 3) % 11) as f64 - 5.0);
         let stored = mat_vec(&k, &u);
-        let on_the_fly = element_viscous_action(rectangle, 1.0, 1.0, 0.3, &u).unwrap();
+        let on_the_fly = element_viscous_action(rectangle, &stage_two_eta, 1.0, 0.3, &u).unwrap();
         for (a, b) in stored.iter().zip(on_the_fly) {
             assert!(close(*a, b, 1e-12));
         }
@@ -357,6 +360,7 @@ mod tests {
         let grid = stage_one();
         let rectangle = Rectangle::from_grid(&grid, 1, 2).unwrap();
         assert_eq!(rectangle.x0, 0.2);
+        assert_eq!(rectangle.y0, 0.5);
         assert_eq!(rectangle.hx, 0.3);
         assert_eq!(rectangle.hy, 0.25);
         assert!(Rectangle::from_grid(&grid, 4, 0).is_err());
@@ -374,7 +378,7 @@ mod tests {
         let grid = stage_one();
         let u = test_vector(grid.n_dofs());
         let mut v = vec![0.0; grid.n_dofs()];
-        viscous_action(&grid, 1.0, 0.3, &u, &mut v, 3).unwrap();
+        viscous_action(&grid, &stage_two_eta, 1.0, 0.3, &u, &mut v, 3).unwrap();
         let mut expected = vec![0.0; grid.n_dofs()];
         for j in 0..grid.n_y() {
             for i in 0..grid.n_x() {
@@ -382,10 +386,11 @@ mod tests {
                 let (k, _) = viscous_matrix(
                     Rectangle {
                         x0: grid.x_lines()[i],
+                        y0: grid.y_lines()[j],
                         hx: grid.h_xi(i).unwrap(),
                         hy: grid.h_yi(j).unwrap(),
                     },
-                    grid.lx(),
+                    &stage_two_eta,
                     1.0,
                     0.3,
                 )
@@ -414,7 +419,7 @@ mod tests {
             }
         }
         let mut v = vec![0.0; grid.n_dofs()];
-        viscous_action(&grid, 1.0, 0.3, &u, &mut v, 4).unwrap();
+        viscous_action(&grid, &stage_two_eta, 1.0, 0.3, &u, &mut v, 4).unwrap();
         assert!(v.iter().all(|value| value.abs() <= 1e-10));
     }
 
@@ -424,7 +429,7 @@ mod tests {
         let u = test_vector(grid.n_dofs());
         let run = |nthreads: usize| {
             let mut v = vec![0.0; grid.n_dofs()];
-            viscous_action(&grid, 1.0, 0.3, &u, &mut v, nthreads).unwrap();
+            viscous_action(&grid, &stage_two_eta, 1.0, 0.3, &u, &mut v, nthreads).unwrap();
             v
         };
         let v1 = run(1);
@@ -441,11 +446,22 @@ mod tests {
         let grid = stage_one();
         let u = vec![0.0; grid.n_dofs()];
         let mut v = vec![1.0; grid.n_dofs()];
-        viscous_action(&grid, 1.0, 0.3, &u, &mut v, 2).unwrap();
+        viscous_action(&grid, &stage_two_eta, 1.0, 0.3, &u, &mut v, 2).unwrap();
         assert!(v.iter().all(|value| *value == 1.0));
-        assert!(viscous_action(&grid, 1.0, 0.3, &u[1..], &mut v, 2).is_err());
-        assert!(viscous_action(&grid, 1.0, 0.3, &u, &mut v[1..], 2).is_err());
-        assert!(viscous_action(&grid, -1.0, 0.3, &u, &mut v, 2).is_err());
-        assert!(viscous_action(&grid, 1.0, 0.3, &u, &mut v, 0).is_err());
+        assert!(viscous_action(&grid, &stage_two_eta, 1.0, 0.3, &u[1..], &mut v, 2).is_err());
+        assert!(viscous_action(&grid, &stage_two_eta, 1.0, 0.3, &u, &mut v[1..], 2).is_err());
+        assert!(viscous_action(&grid, &stage_two_eta, -1.0, 0.3, &u, &mut v, 2).is_err());
+        assert!(viscous_action(&grid, &stage_two_eta, 1.0, 0.3, &u, &mut v, 0).is_err());
+    }
+
+    #[test]
+    fn zero_viscosity_gives_no_force_and_negative_is_rejected() {
+        let grid = stage_one();
+        let u = test_vector(grid.n_dofs());
+        let mut v = vec![0.0; grid.n_dofs()];
+        viscous_action(&grid, &|_, _| 0.0, 1.0, 0.3, &u, &mut v, 2).unwrap();
+        assert!(v.iter().all(|value| *value == 0.0));
+        assert!(viscous_action(&grid, &|_, _| -1e-3, 1.0, 0.3, &u, &mut v, 2).is_err());
+        assert!(viscous_action(&grid, &|_, _| f64::NAN, 1.0, 0.3, &u, &mut v, 2).is_err());
     }
 }
