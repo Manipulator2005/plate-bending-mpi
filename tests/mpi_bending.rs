@@ -121,6 +121,7 @@ fn halo_messages_move_the_interface_and_check_the_vectors() {
     let interface = dist.to_right.as_ref().map(|right| right.global.clone());
     let actions_match = distributed_actions_match_serial(&ctx, &grid);
     let timing_ok = timing_accumulates_and_takes_the_slowest_rank(&ctx, &grid);
+    let lists_ok = lists_are_exchanged_and_checked(&ctx, &grid);
     drop(ctx);
 
     assert!(matches!(
@@ -169,10 +170,11 @@ fn halo_messages_move_the_interface_and_check_the_vectors() {
     }
     assert!(actions_match);
     assert!(timing_ok);
+    assert!(lists_ok);
 }
 
 fn distributed_actions_match_serial(ctx: &Context, grid: &Grid) -> bool {
-    let dist = Distribution::new(grid, ctx.rank(), ctx.size()).unwrap();
+    let dist = Distribution::connect(ctx, grid).unwrap();
     let table = dist.local_of_global(grid.n_dofs()).unwrap();
     let global_u: Vec<f64> = (0..grid.n_dofs())
         .map(|index| ((index * 7 + 3) % 11) as f64 - 5.0)
@@ -300,6 +302,24 @@ fn matches_serial(
         && timing.exchange >= 0.0
         && timing.total >= timing.compute + timing.exchange;
     owned_matches && halo_kept && timing_counted
+}
+
+fn lists_are_exchanged_and_checked(ctx: &Context, grid: &Grid) -> bool {
+    let connected = Distribution::connect(ctx, grid);
+    let built = Distribution::new(grid, ctx.rank(), ctx.size()).unwrap();
+    let mut ok = connected.is_ok_and(|dist| dist.owned == built.owned && dist.halo == built.halo);
+
+    let mut wrong = Distribution::new(grid, ctx.rank(), ctx.size()).unwrap();
+    if let Some(left) = wrong.from_left.as_mut() {
+        left.global.pop();
+    }
+    let rejected = wrong.exchange_lists(ctx);
+    ok &= if ctx.size() > 1 {
+        rejected.is_err()
+    } else {
+        rejected.is_ok()
+    };
+    ctx.allreduce_sum(if ok { 0.0 } else { 1.0 }) == 0.0
 }
 
 fn timing_accumulates_and_takes_the_slowest_rank(ctx: &Context, grid: &Grid) -> bool {
