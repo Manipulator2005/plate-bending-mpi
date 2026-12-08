@@ -6,6 +6,8 @@ use crate::BfsAndGeometry::viscous::{Rectangle, element_viscous_action};
 use crate::ReductionAndSolution::reduction::chunk_idx;
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
+use mpi::collective::SystemOperation;
+use mpi::environment::time;
 use mpi::request::WaitGuard;
 use mpi::traits::*;
 
@@ -29,6 +31,42 @@ pub struct LocalWorkspace {
     pub partials: Vec<Vec<f64>>,
     /// Своя сила и хвост ореола.
     pub force: Vec<f64>,
+    /// Время умножений этого ранга, накопленное с последнего сброса.
+    pub timing: ActionTiming,
+}
+
+/// Время умножений одного ранга в секундах по `MPI_Wtime`.
+///
+/// `exchange` — передача ореола и возврат его сил, включая ожидание соседа.
+/// `compute` — силы своих прямоугольников и их сложение в `v`.
+/// `total` — весь вызов; остаток `total - compute - exchange` уходит
+/// на проверки и согласование ошибок между рангами.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ActionTiming {
+    pub calls: u64,
+    pub compute: f64,
+    pub exchange: f64,
+    pub total: f64,
+}
+
+impl ActionTiming {
+    /// max_over_ranks(ctx) -> ActionTiming
+    ///
+    /// Покомпонентный максимум по всем рангам: виден самый медленный процесс
+    /// на каждом участке. Коллективный вызов, его делают все ранги.
+    pub fn max_over_ranks(&self, ctx: &Context) -> ActionTiming {
+        ctx.assert_thread();
+        let local = [self.calls as f64, self.compute, self.exchange, self.total];
+        let mut max = [0.0; 4];
+        ctx.world
+            .all_reduce_into(&local[..], &mut max[..], SystemOperation::max());
+        ActionTiming {
+            calls: max[0] as u64,
+            compute: max[1],
+            exchange: max[2],
+            total: max[3],
+        }
+    }
 }
 
 /// Список неизвестных для одного соседа.
@@ -602,6 +640,7 @@ impl Distribution {
         element_action: impl Fn(usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]> + Sync,
     ) -> ProjectResult<()> {
         ctx.assert_thread();
+        let started = time();
         let owned_len = self.owned.len();
         agree_result(
             ctx,
@@ -616,25 +655,39 @@ impl Distribution {
                 parameters,
             ),
         )?;
+        let mut exchange = time();
         self.exchange_halo(ctx, local_of_global, u)?;
+        exchange = time() - exchange;
 
-        agree_result(
-            ctx,
-            element_forces(
-                self.elements.clone(),
-                grid,
-                local_of_global,
-                u,
-                owned_len,
-                nthreads,
-                workspace,
-                element_action,
-            ),
-        )?;
+        let mut compute = time();
+        let forces = element_forces(
+            self.elements.clone(),
+            grid,
+            local_of_global,
+            u,
+            owned_len,
+            nthreads,
+            workspace,
+            element_action,
+        );
+        compute = time() - compute;
+        agree_result(ctx, forces)?;
+
+        let returned = time();
         self.return_halo(ctx, local_of_global, &mut workspace.force)?;
+        exchange += time() - returned;
+
+        let summed = time();
         for (output, contribution) in v[..owned_len].iter_mut().zip(&workspace.force[..owned_len]) {
             *output += *contribution;
         }
+        compute += time() - summed;
+
+        let timing = &mut workspace.timing;
+        timing.calls += 1;
+        timing.compute += compute;
+        timing.exchange += exchange;
+        timing.total += time() - started;
         Ok(())
     }
 
@@ -725,6 +778,7 @@ impl Distribution {
             return Ok(LocalWorkspace {
                 partials: Vec::new(),
                 force: Vec::new(),
+                timing: ActionTiming::default(),
             });
         }
 
@@ -752,7 +806,11 @@ impl Distribution {
             join_results(workers)
         })?;
 
-        Ok(LocalWorkspace { partials, force })
+        Ok(LocalWorkspace {
+            partials,
+            force,
+            timing: ActionTiming::default(),
+        })
     }
 }
 
@@ -858,6 +916,7 @@ mod tests {
         }));
         assert_eq!(workspace.force.len(), local_len);
         assert!(workspace.force.iter().all(|value| *value == 0.0));
+        assert_eq!(workspace.timing, ActionTiming::default());
 
         let idle = Distribution::new(&grid, 4, 5).unwrap();
         let empty = idle.prepare(&grid, 2).unwrap();

@@ -9,7 +9,7 @@ mod context;
 mod file;
 mod layout;
 
-pub use bending::{Distribution, LocalWorkspace, NeighborDofs};
+pub use bending::{ActionTiming, Distribution, LocalWorkspace, NeighborDofs};
 pub use context::{Context, Unavailable};
 pub use file::{FileMode, FileSession, with_file};
 pub use layout::component_offset;
