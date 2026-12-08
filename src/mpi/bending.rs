@@ -150,12 +150,12 @@ fn accumulate(local: &mut [f64], slots: &[usize], values: &[f64]) {
 
 /// Приём выставляется раньше отправки. Оба `WaitGuard` живут до конца области,
 /// поэтому ожидание начинается, когда оба запроса уже есть.
-fn exchange_buffers(
+fn exchange_buffers<T: Equivalence>(
     ctx: &Context,
     recv_from: Option<i32>,
     send_to: Option<i32>,
-    recv: &mut [f64],
-    send: &[f64],
+    recv: &mut [T],
+    send: &[T],
     tag: i32,
 ) {
     mpi::request::scope(|scope| {
@@ -542,6 +542,65 @@ impl Distribution {
         }
 
         Ok(table)
+    }
+
+    /// connect(ctx, grid) -> Result<Distribution, ProjectError>
+    ///
+    /// Разрез этого ранга, сверенный с соседями через `exchange_lists`.
+    /// Вызывается один раз до умножений; дальше передаются только значения.
+    pub fn connect(ctx: &Context, grid: &Grid) -> ProjectResult<Self> {
+        let distribution = agree_result(ctx, Self::new(grid, ctx.rank(), ctx.size()))?;
+        distribution.exchange_lists(ctx)?;
+        Ok(distribution)
+    }
+
+    /// exchange_lists(ctx) -> Result<(), ProjectError>
+    ///
+    /// Каждый ранг отправляет левому соседу номера своего ореола — то, что ему
+    /// нужно, — сначала длину, затем список. Владелец сверяет принятый список
+    /// со своим `to_right`: ошибка у любого ранга останавливает все. Метки `33` и `34`.
+    pub fn exchange_lists(&self, ctx: &Context) -> ProjectResult<()> {
+        const LENGTH_TAG: i32 = 33;
+        const LIST_TAG: i32 = 34;
+
+        ctx.assert_thread();
+        let needed: Vec<u64> = self
+            .from_left
+            .as_ref()
+            .map(|left| left.global.iter().map(|&global| global as u64).collect())
+            .unwrap_or_default();
+        let send_to = self.from_left.as_ref().map(|left| left.rank);
+        let recv_from = self.to_right.as_ref().map(|right| right.rank);
+
+        let mut length = [0_u64];
+        let needed_length = [needed.len() as u64];
+        exchange_buffers(
+            ctx,
+            recv_from,
+            send_to,
+            &mut length,
+            &needed_length,
+            LENGTH_TAG,
+        );
+        let mut requested = vec![0_u64; length[0] as usize];
+        exchange_buffers(ctx, recv_from, send_to, &mut requested, &needed, LIST_TAG);
+
+        let checked = match &self.to_right {
+            Some(right)
+                if right
+                    .global
+                    .iter()
+                    .map(|&global| global as u64)
+                    .ne(requested) =>
+            {
+                Err(ProjectError::InvalidArgs(format!(
+                    "ранг {} просит не те номера, которые этот ранг собирается ему отправлять",
+                    right.rank
+                )))
+            }
+            _ => Ok(()),
+        };
+        agree_result(ctx, checked)
     }
 
     /// exchange_halo(ctx, local_of_global, local) -> Result<(), ProjectError>
