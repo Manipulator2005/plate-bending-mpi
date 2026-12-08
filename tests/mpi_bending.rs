@@ -230,13 +230,32 @@ fn distributed_actions_match_serial(ctx: &Context, grid: &Grid) -> bool {
 
     let mut u = scatter_global(&dist, &table, &global_u);
     let mut v = vec![0.0; dist.owned.len() + dist.halo.len()];
-    let mut empty = LocalWorkspace {
-        partials: Vec::new(),
-        force: Vec::new(),
-        timing: ActionTiming::default(),
-    };
+    let mut workspace = dist.prepare(grid, 3).unwrap();
     ok &= dist
-        .distributed_bending(ctx, grid, &table, 1.0, 0.3, &mut u, &mut v, &mut empty, 0)
+        .distributed_bending(
+            ctx,
+            grid,
+            &table,
+            1.0,
+            0.3,
+            &mut u,
+            &mut v,
+            &mut workspace,
+            0,
+        )
+        .is_err();
+    ok &= dist
+        .distributed_bending(
+            ctx,
+            grid,
+            &table,
+            1.0,
+            0.3,
+            &mut u,
+            &mut v,
+            &mut workspace,
+            1,
+        )
         .is_err();
     ctx.allreduce_sum(if ok { 0.0 } else { 1.0 }) == 0.0
 }

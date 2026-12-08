@@ -10,6 +10,9 @@ use mpi::collective::SystemOperation;
 use mpi::environment::time;
 use mpi::request::WaitGuard;
 use mpi::traits::*;
+use rayon::{ThreadPool, ThreadPoolBuilder};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Mutex, PoisonError};
 
 /// Полоса ранга. Локальный вектор: сначала `owned`, затем `halo`.
 pub struct Distribution {
@@ -25,7 +28,7 @@ pub struct Distribution {
     pub to_right: Option<NeighborDofs>,
 }
 
-/// Буферы кусков. Выделяются один раз на все умножения.
+/// Буферы кусков и пул потоков. Создаются один раз на все умножения.
 pub struct LocalWorkspace {
     /// Буфер куска, длина `owned.len() + halo.len()`.
     pub partials: Vec<Vec<f64>>,
@@ -33,6 +36,18 @@ pub struct LocalWorkspace {
     pub force: Vec<f64>,
     /// Время умножений этого ранга, накопленное с последнего сброса.
     pub timing: ActionTiming,
+    /// Поток `k` закреплён за своим процессором и всегда считает кусок `k`.
+    /// `None`, если у ранга нет прямоугольников.
+    pool: Option<ThreadPool>,
+}
+
+impl LocalWorkspace {
+    /// Число потоков пула, равное числу кусков.
+    pub fn threads(&self) -> usize {
+        self.pool
+            .as_ref()
+            .map_or(0, ThreadPool::current_num_threads)
+    }
 }
 
 /// Время умножений одного ранга в секундах по `MPI_Wtime`.
@@ -219,6 +234,7 @@ fn validate_action(
     let chunk_count = nthreads.min(distribution.elements.len() * grid.n_y());
     let buffers_match = workspace.force.len() == local_len
         && workspace.partials.len() == chunk_count
+        && workspace.threads() == chunk_count
         && workspace
             .partials
             .iter()
@@ -226,8 +242,10 @@ fn validate_action(
     if !buffers_match {
         return Err(ProjectError::DimensionMismatch(format!(
             "рабочие буферы не совпадают с разрезом: ожидались {chunk_count} \
-             кусков длины {local_len}, получены {} кусков и сила длины {}",
+             кусков длины {local_len} и столько же потоков, получены {} кусков, \
+             {} потоков и сила длины {}",
             workspace.partials.len(),
+            workspace.threads(),
             workspace.force.len()
         )));
     }
@@ -331,52 +349,66 @@ fn element_forces(
     let columns = elements.len();
     let element_count = columns * grid.n_y();
     let chunk_count = nthreads.min(element_count);
-    if chunk_count == 0 {
+    let LocalWorkspace {
+        partials,
+        force,
+        pool,
+        ..
+    } = workspace;
+    let Some(pool) = pool.as_ref() else {
         return Ok(());
-    }
+    };
 
-    let cores = available_cores()?;
-    let action = &element_action;
-    std::thread::scope(|scope| {
-        let mut workers = Vec::with_capacity(chunk_count);
-        for (chunk, partial) in workspace.partials.iter_mut().enumerate() {
-            let core = cores[chunk % cores.len()];
-            let chunk_elements = elements.clone();
-            workers.push(scope.spawn(move || -> ProjectResult<()> {
-                pin_chunk(core, chunk)?;
-                add_chunk(
-                    chunk,
-                    chunk_elements,
-                    grid,
-                    local_of_global,
-                    u,
-                    chunk_count,
-                    partial,
-                    action,
-                )
-            }));
-        }
-        join_results(workers)
+    let partial_slots = lock_each(partials.iter_mut().map(Vec::as_mut_slice));
+    on_each_chunk(pool, |chunk| {
+        add_chunk(
+            chunk,
+            elements.clone(),
+            grid,
+            local_of_global,
+            u,
+            chunk_count,
+            &mut take(&partial_slots[chunk]),
+            &element_action,
+        )
     })?;
 
-    let partials = &workspace.partials;
-    std::thread::scope(|scope| {
-        let (owned, halo) = workspace.force.split_at_mut(owned_len);
-        let owned_parts = cut_chunks(owned, chunk_count);
-        let mut workers = Vec::with_capacity(chunk_count);
-        for (chunk, force_chunk) in owned_parts.into_iter().enumerate() {
-            let core = cores[chunk % cores.len()];
-            let start = chunk_idx(chunk, owned_len, chunk_count).start;
-            workers.push(scope.spawn(move || -> ProjectResult<()> {
-                pin_chunk(core, chunk)?;
-                reduce_chunk(force_chunk, start, partials);
-                Ok(())
-            }));
-        }
-        reduce_chunk(halo, owned_len, partials);
-        join_results(workers)
+    let partials = partials.as_slice();
+    let (owned, halo) = force.split_at_mut(owned_len);
+    let force_slots = lock_each(cut_chunks(owned, chunk_count).into_iter());
+    on_each_chunk(pool, |chunk| {
+        let start = chunk_idx(chunk, owned_len, chunk_count).start;
+        reduce_chunk(&mut take(&force_slots[chunk]), start, partials);
+        Ok(())
     })?;
+    reduce_chunk(halo, owned_len, partials);
     Ok(())
+}
+
+/// Выполнить `work(k)` на потоке `k` пула, по одному разу на каждом потоке.
+/// Паника потока возвращается ошибкой, чтобы её увидели остальные ранги.
+fn on_each_chunk<T: Send>(
+    pool: &ThreadPool,
+    work: impl Fn(usize) -> ProjectResult<T> + Sync,
+) -> ProjectResult<Vec<T>> {
+    pool.broadcast(|context| {
+        catch_unwind(AssertUnwindSafe(|| work(context.index()))).unwrap_or_else(|_| {
+            Err(ProjectError::Numerical(
+                "рабочий поток завершился паникой".into(),
+            ))
+        })
+    })
+    .into_iter()
+    .collect()
+}
+
+/// Отрезки кусков для `on_each_chunk`: поток `k` берёт только отрезок `k`, поэтому замки не спорят.
+fn lock_each<'a>(slices: impl Iterator<Item = &'a mut [f64]>) -> Vec<Mutex<&'a mut [f64]>> {
+    slices.map(Mutex::new).collect()
+}
+
+fn take<'g, 'a>(slot: &'g Mutex<&'a mut [f64]>) -> std::sync::MutexGuard<'g, &'a mut [f64]> {
+    slot.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[allow(clippy::same_item_push)]
@@ -422,19 +454,6 @@ fn available_cores() -> ProjectResult<Vec<core_affinity::CoreId>> {
     core_affinity::get_core_ids()
         .filter(|cores| !cores.is_empty())
         .ok_or_else(|| ProjectError::InvalidArgs("нет доступных логических процессоров".into()))
-}
-
-fn join_results<'scope, T>(
-    workers: Vec<std::thread::ScopedJoinHandle<'scope, ProjectResult<T>>>,
-) -> ProjectResult<Vec<T>> {
-    workers
-        .into_iter()
-        .map(|worker| {
-            worker
-                .join()
-                .map_err(|_| ProjectError::Numerical("рабочий поток завершился паникой".into()))?
-        })
-        .collect()
 }
 
 impl Distribution {
@@ -762,8 +781,10 @@ impl Distribution {
 
     /// prepare(grid, nthreads) -> Result<LocalWorkspace, ProjectError>
     ///
-    /// Один раз записывает нули в буферы кусков. Поток куска закреплён за своим
-    /// процессором и дальше сам обнуляет и заполняет свой буфер.
+    /// Заводит пул Rayon по потоку на кусок и один раз закрепляет поток `k`
+    /// за процессором `k`. Затем каждый поток первым записывает нули в свой
+    /// буфер и свой отрезок силы. Пул живёт вместе с `LocalWorkspace`, поэтому
+    /// умножения больше не заводят и не закрепляют потоков.
     pub fn prepare(&self, grid: &Grid, nthreads: usize) -> ProjectResult<LocalWorkspace> {
         if nthreads == 0 {
             return Err(ProjectError::InvalidArgs(
@@ -779,37 +800,39 @@ impl Distribution {
                 partials: Vec::new(),
                 force: Vec::new(),
                 timing: ActionTiming::default(),
+                pool: None,
             });
         }
 
         let cores = available_cores()?;
+        let pool = ThreadPoolBuilder::new()
+            .num_threads(chunk_count)
+            .thread_name(|chunk| format!("plate-chunk-{chunk}"))
+            .build()
+            .map_err(|error| {
+                ProjectError::InvalidArgs(format!("не удалось завести пул потоков: {error}"))
+            })?;
+        on_each_chunk(&pool, |chunk| pin_chunk(cores[chunk % cores.len()], chunk))?;
 
         let owned_len = self.owned.len();
         let local_len = owned_len + self.halo.len();
+        let partials = on_each_chunk(&pool, |_| Ok(touch_zeros(local_len)))?;
+
         let mut force = vec![0.0; local_len];
-
-        let partials = std::thread::scope(|scope| {
-            let (owned, halo) = force.split_at_mut(owned_len);
-            let owned_parts = cut_chunks(owned, chunk_count);
-            let mut workers = Vec::with_capacity(chunk_count);
-
-            for (chunk, force_chunk) in owned_parts.into_iter().enumerate() {
-                let core = cores[chunk % cores.len()];
-                workers.push(scope.spawn(move || -> ProjectResult<Vec<f64>> {
-                    pin_chunk(core, chunk)?;
-                    write_zeros(force_chunk);
-                    Ok(touch_zeros(local_len))
-                }));
-            }
-
-            write_zeros(halo);
-            join_results(workers)
+        let (owned, halo) = force.split_at_mut(owned_len);
+        let force_slots = lock_each(cut_chunks(owned, chunk_count).into_iter());
+        on_each_chunk(&pool, |chunk| {
+            write_zeros(&mut take(&force_slots[chunk]));
+            Ok(())
         })?;
+        drop(force_slots);
+        write_zeros(halo);
 
         Ok(LocalWorkspace {
             partials,
             force,
             timing: ActionTiming::default(),
+            pool: Some(pool),
         })
     }
 }
@@ -917,11 +940,49 @@ mod tests {
         assert_eq!(workspace.force.len(), local_len);
         assert!(workspace.force.iter().all(|value| *value == 0.0));
         assert_eq!(workspace.timing, ActionTiming::default());
+        assert_eq!(workspace.threads(), chunks);
 
         let idle = Distribution::new(&grid, 4, 5).unwrap();
         let empty = idle.prepare(&grid, 2).unwrap();
         assert!(empty.partials.is_empty());
         assert!(empty.force.is_empty());
+        assert_eq!(empty.threads(), 0);
         assert!(rank1.prepare(&grid, 0).is_err());
+    }
+
+    #[test]
+    fn chunk_runs_on_the_same_thread_every_time() {
+        let grid = stage_one();
+        let rank1 = Distribution::new(&grid, 1, 2).unwrap();
+        let workspace = rank1.prepare(&grid, 3).unwrap();
+        let pool = workspace.pool.as_ref().unwrap();
+        let who = || {
+            on_each_chunk(pool, |chunk| {
+                let thread = std::thread::current();
+                Ok((thread.id(), thread.name().map(str::to_owned), chunk))
+            })
+            .unwrap()
+        };
+        let first = who();
+        assert_eq!(first, who());
+        for (chunk, (_, name, index)) in first.iter().enumerate() {
+            assert_eq!(*index, chunk);
+            assert_eq!(
+                name.as_deref(),
+                Some(format!("plate-chunk-{chunk}").as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn panic_in_a_chunk_becomes_an_error() {
+        let pool = ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+        let result = on_each_chunk(&pool, |chunk| {
+            if chunk == 1 {
+                panic!("кусок 1");
+            }
+            Ok(chunk)
+        });
+        assert!(matches!(result, Err(ProjectError::Numerical(_))));
     }
 }
