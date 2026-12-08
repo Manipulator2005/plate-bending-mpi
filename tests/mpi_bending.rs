@@ -8,7 +8,7 @@ use plate_bending::BfsAndGeometry::bending::bending_action;
 use plate_bending::BfsAndGeometry::viscous::viscous_action;
 use plate_bending::errors::{ProjectError, ProjectResult};
 use plate_bending::grid::Grid;
-use plate_bending::mpi::{Context, Distribution, LocalWorkspace, NeighborDofs};
+use plate_bending::mpi::{ActionTiming, Context, Distribution, LocalWorkspace, NeighborDofs};
 
 fn stage_one() -> Grid {
     Grid::new(&[0.0, 0.2, 0.5, 0.8, 1.0], &[0.0, 0.25, 0.5, 0.75, 1.0]).unwrap()
@@ -120,6 +120,7 @@ fn halo_messages_move_the_interface_and_check_the_vectors() {
     let halo = dist.halo.clone();
     let interface = dist.to_right.as_ref().map(|right| right.global.clone());
     let actions_match = distributed_actions_match_serial(&ctx, &grid);
+    let timing_ok = timing_accumulates_and_takes_the_slowest_rank(&ctx, &grid);
     drop(ctx);
 
     assert!(matches!(
@@ -167,6 +168,7 @@ fn halo_messages_move_the_interface_and_check_the_vectors() {
         assert_eq!(force[owned.len() + offset], global as f64);
     }
     assert!(actions_match);
+    assert!(timing_ok);
 }
 
 fn distributed_actions_match_serial(ctx: &Context, grid: &Grid) -> bool {
@@ -231,6 +233,7 @@ fn distributed_actions_match_serial(ctx: &Context, grid: &Grid) -> bool {
     let mut empty = LocalWorkspace {
         partials: Vec::new(),
         force: Vec::new(),
+        timing: ActionTiming::default(),
     };
     ok &= dist
         .distributed_bending(ctx, grid, &table, 1.0, 0.3, &mut u, &mut v, &mut empty, 0)
@@ -272,5 +275,41 @@ fn matches_serial(
         (v[slot] - want).abs() <= 1e-7 * scale
     });
     let halo_kept = v.iter().skip(dist.owned.len()).all(|value| *value == 1.0);
-    owned_matches && halo_kept
+    let timing = workspace.timing;
+    let timing_counted = timing.calls == 1
+        && timing.compute >= 0.0
+        && timing.exchange >= 0.0
+        && timing.total >= timing.compute + timing.exchange;
+    owned_matches && halo_kept && timing_counted
+}
+
+fn timing_accumulates_and_takes_the_slowest_rank(ctx: &Context, grid: &Grid) -> bool {
+    let dist = Distribution::new(grid, ctx.rank(), ctx.size()).unwrap();
+    let table = dist.local_of_global(grid.n_dofs()).unwrap();
+    let mut workspace = dist.prepare(grid, 2).unwrap();
+    let mut u = vec![1.0; dist.owned.len() + dist.halo.len()];
+    let mut v = vec![0.0; u.len()];
+    let mut ok = workspace.timing == ActionTiming::default();
+    for _ in 0..2 {
+        ok &= dist
+            .distributed_bending(
+                ctx,
+                grid,
+                &table,
+                1.0,
+                0.3,
+                &mut u,
+                &mut v,
+                &mut workspace,
+                2,
+            )
+            .is_ok();
+    }
+    let local = workspace.timing;
+    let slowest = local.max_over_ranks(ctx);
+    ok &= local.calls == 2 && slowest.calls == 2;
+    ok &= slowest.compute >= local.compute
+        && slowest.exchange >= local.exchange
+        && slowest.total >= local.total;
+    ctx.allreduce_sum(if ok { 0.0 } else { 1.0 }) == 0.0
 }
