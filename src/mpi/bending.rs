@@ -22,7 +22,7 @@ pub struct Distribution {
     pub owned: Vec<usize>,
     /// Чужие неизвестные левого стыка.
     pub halo: Vec<usize>,
-    /// Кто присылает ореол. `None`, если левого соседа нет.
+    /// Кто присылает значения фиктивных узлов. `None`, если левого соседа нет.
     pub from_left: Option<NeighborDofs>,
     /// Кому отдать свой правый столбец. `None`, если правого соседа нет.
     pub to_right: Option<NeighborDofs>,
@@ -32,7 +32,7 @@ pub struct Distribution {
 pub struct LocalWorkspace {
     /// Буфер куска, длина `owned.len() + halo.len()`.
     pub partials: Vec<Vec<f64>>,
-    /// Своя сила и хвост ореола.
+    /// Свои силы и силы фиктивных узлов в хвосте.
     pub force: Vec<f64>,
     /// Время умножений этого ранга, накопленное с последнего сброса.
     pub timing: ActionTiming,
@@ -105,7 +105,7 @@ pub struct RankCpus {
 
 /// Время умножений одного ранга в секундах по `MPI_Wtime`.
 ///
-/// `exchange` — передача ореола и возврат его сил, включая ожидание соседа.
+/// `exchange` — передача значений фиктивных узлов и возврат их сил, включая ожидание соседа.
 /// `sync` — согласование успешности проверок и элементного счёта между рангами;
 /// здесь быстрые ранги ждут самого медленного.
 /// `compute` — силы своих прямоугольников и их сложение в `v`.
@@ -657,7 +657,7 @@ impl Distribution {
 
     /// local_of_global(n_dofs) -> Result<Vec<Option<usize>>, ProjectError>
     ///
-    /// Место глобального номера в локальном векторе: свои с нуля, ореол следом.
+    /// Место глобального номера в локальном векторе: свои с нуля, фиктивные узлы следом.
     /// Повтор номера и номер вне `0..n_dofs` — ошибка.
     pub fn local_of_global(&self, n_dofs: usize) -> ProjectResult<Vec<Option<usize>>> {
         let mut table = vec![None; n_dofs];
@@ -693,7 +693,7 @@ impl Distribution {
 
     /// exchange_lists(ctx) -> Result<(), ProjectError>
     ///
-    /// Каждый ранг отправляет левому соседу номера своего ореола — то, что ему
+    /// Каждый ранг отправляет левому соседу номера своих фиктивных узлов — то, что ему
     /// нужно, — сначала длину, затем список. Владелец сверяет принятый список
     /// со своим `to_right`: ошибка у любого ранга останавливает все. Метки `33` и `34`.
     pub fn exchange_lists(&self, ctx: &Context) -> ProjectResult<()> {
@@ -786,7 +786,7 @@ impl Distribution {
 
     /// exchange_halo(ctx, local_of_global, local) -> Result<(), ProjectError>
     ///
-    /// Отдаёт правому соседу значения стыка и пишет принятый ореол в хвост `local`.
+    /// Отдаёт правому соседу значения стыка и пишет принятые фиктивные узлы в хвост `local`.
     /// Метка `31`. Вызов делает поток, создавший `Context`.
     pub fn exchange_halo(
         &self,
@@ -836,7 +836,7 @@ impl Distribution {
 
     /// return_halo(ctx, local_of_global, local) -> Result<(), ProjectError>
     ///
-    /// Возвращает силы ореола владельцу и прибавляет их к его ячейкам.
+    /// Возвращает силы фиктивных узлов владельцу и прибавляет их к его ячейкам.
     /// Метка `32`. Свои силы при этом не затираются.
     pub fn return_halo(
         &self,
@@ -958,7 +958,7 @@ impl Distribution {
     /// -> Result<(), ProjectError>
     ///
     /// Прибавляет `K u` к своим ячейкам `v`: обмен поля, силы своих прямоугольников,
-    /// возврат сил ореола. `workspace` берётся из `prepare` с тем же `nthreads`.
+    /// возврат сил фиктивных узлов. `workspace` берётся из `prepare` с тем же `nthreads`.
     #[allow(clippy::too_many_arguments)]
     pub fn distributed_bending(
         &self,

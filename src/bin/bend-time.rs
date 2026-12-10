@@ -1,4 +1,4 @@
-//! Замер распределённого умножения на `K` и `C_b`: счёт, обмен ореолом,
+//! Замер распределённого умножения на `K` и `C_b`: счёт, обмен фиктивными узлами,
 //! согласование рангов и всё время.
 //!
 //! Порядок как в лекциях курса. Сначала `--warmup` умножений вне часов, затем
@@ -144,7 +144,7 @@ fn measure(
     Ok(summarize(&rounds, run.calls))
 }
 
-/// Свои ячейки и ореол из глобального вектора.
+/// Свои ячейки и фиктивные узлы из глобального вектора.
 fn scatter_global(dist: &Distribution, table: &[Option<usize>], global: &[f64]) -> Vec<f64> {
     let mut local = vec![0.0; dist.owned.len() + dist.halo.len()];
     for (index, &value) in global.iter().enumerate() {
