@@ -39,6 +39,8 @@ pub struct LocalWorkspace {
     /// Поток `k` закреплён за своим процессором и всегда считает кусок `k`.
     /// `None`, если у ранга нет прямоугольников.
     pool: Option<ThreadPool>,
+    /// Логический процессор потока `k` по данным ОС (`sched_getcpu`).
+    cpus: Vec<usize>,
 }
 
 impl LocalWorkspace {
@@ -48,19 +50,73 @@ impl LocalWorkspace {
             .as_ref()
             .map_or(0, ThreadPool::current_num_threads)
     }
+
+    /// Логические процессоры, за которыми закреплены потоки кусков, по порядку кусков.
+    pub fn cpus(&self) -> &[usize] {
+        &self.cpus
+    }
+
+    /// cpus_over_ranks(ctx, width) -> Vec<RankCpus>
+    ///
+    /// Узел и процессоры потоков каждого ранга, по рангам. `width` — одно и то же
+    /// на всех рангах число не меньше числа кусков, обычно `nthreads`.
+    /// Коллективный вызов, его делают все ранги.
+    pub fn cpus_over_ranks(&self, ctx: &Context, width: usize) -> ProjectResult<Vec<RankCpus>> {
+        ctx.assert_thread();
+        let fits = i32::from(self.cpus.len() <= width);
+        let mut all_fit = 0;
+        ctx.world
+            .all_reduce_into(&fits, &mut all_fit, SystemOperation::min());
+        if all_fit == 0 {
+            return Err(ProjectError::InvalidArgs(format!(
+                "у одного из рангов потоков больше, чем {width}"
+            )));
+        }
+
+        let mut row = vec![u64::MAX; width + 1];
+        row[0] = node_key();
+        for (slot, &cpu) in row[1..].iter_mut().zip(&self.cpus) {
+            *slot = cpu as u64;
+        }
+        let mut rows = vec![0_u64; row.len() * ctx.size() as usize];
+        ctx.world.all_gather_into(&row[..], &mut rows[..]);
+        Ok(rows
+            .chunks(row.len())
+            .map(|row| RankCpus {
+                node: row[0],
+                cpus: row[1..]
+                    .iter()
+                    .take_while(|&&cpu| cpu != u64::MAX)
+                    .map(|&cpu| cpu as usize)
+                    .collect(),
+            })
+            .collect())
+    }
+}
+
+/// Процессоры потоков одного ранга. Номера процессоров сравнимы только
+/// при одинаковом `node`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RankCpus {
+    /// Отпечаток имени узла.
+    pub node: u64,
+    pub cpus: Vec<usize>,
 }
 
 /// Время умножений одного ранга в секундах по `MPI_Wtime`.
 ///
 /// `exchange` — передача ореола и возврат его сил, включая ожидание соседа.
+/// `sync` — согласование успешности проверок и элементного счёта между рангами;
+/// здесь быстрые ранги ждут самого медленного.
 /// `compute` — силы своих прямоугольников и их сложение в `v`.
-/// `total` — весь вызов; остаток `total - compute - exchange` уходит
-/// на проверки и согласование ошибок между рангами.
+/// `total` — весь вызов; остаток `total - compute - exchange - sync` уходит
+/// на местные проверки аргументов.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ActionTiming {
     pub calls: u64,
     pub compute: f64,
     pub exchange: f64,
+    pub sync: f64,
     pub total: f64,
 }
 
@@ -71,15 +127,22 @@ impl ActionTiming {
     /// на каждом участке. Коллективный вызов, его делают все ранги.
     pub fn max_over_ranks(&self, ctx: &Context) -> ActionTiming {
         ctx.assert_thread();
-        let local = [self.calls as f64, self.compute, self.exchange, self.total];
-        let mut max = [0.0; 4];
+        let local = [
+            self.calls as f64,
+            self.compute,
+            self.exchange,
+            self.sync,
+            self.total,
+        ];
+        let mut max = [0.0; 5];
         ctx.world
             .all_reduce_into(&local[..], &mut max[..], SystemOperation::max());
         ActionTiming {
             calls: max[0] as u64,
             compute: max[1],
             exchange: max[2],
-            total: max[3],
+            sync: max[3],
+            total: max[4],
         }
     }
 }
@@ -439,21 +502,95 @@ fn cut_chunks(values: &mut [f64], chunk_count: usize) -> Vec<&mut [f64]> {
     chunks
 }
 
-fn pin_chunk(core: core_affinity::CoreId, chunk: usize) -> ProjectResult<()> {
-    if core_affinity::set_for_current(core) {
-        Ok(())
-    } else {
-        Err(ProjectError::InvalidArgs(format!(
+unsafe extern "C" {
+    /// Логический процессор, на котором сейчас выполняется поток, или `-1`.
+    safe fn sched_getcpu() -> std::ffi::c_int;
+}
+
+/// Процессор по данным ОС. Перенос на новый процессор случается при возврате
+/// из системного вызова, поэтому номер спрашивается после уступки кванта.
+fn observed_cpu() -> Option<usize> {
+    for _ in 0..1000 {
+        std::thread::yield_now();
+        if let Ok(cpu) = usize::try_from(sched_getcpu()) {
+            return Some(cpu);
+        }
+    }
+    None
+}
+
+/// Закрепляет поток за `core` и возвращает процессор, который подтвердила ОС.
+fn pin_chunk(core: core_affinity::CoreId, chunk: usize) -> ProjectResult<usize> {
+    if !core_affinity::set_for_current(core) {
+        return Err(ProjectError::InvalidArgs(format!(
             "не удалось закрепить кусок {chunk} за CPU {}",
             core.id
-        )))
+        )));
+    }
+    match observed_cpu() {
+        Some(cpu) if cpu == core.id => Ok(cpu),
+        observed => Err(ProjectError::InvalidArgs(format!(
+            "кусок {chunk} закреплён за CPU {}, а ОС сообщает {observed:?}",
+            core.id
+        ))),
     }
 }
 
-fn available_cores() -> ProjectResult<Vec<core_affinity::CoreId>> {
-    core_affinity::get_core_ids()
+/// Номера из списка процессоров ядра Linux вида `0-3,32-35`.
+fn parse_cpu_list(text: &str) -> Option<Vec<usize>> {
+    let mut cpus = Vec::new();
+    for part in text.trim().split(',').filter(|part| !part.is_empty()) {
+        match part.split_once('-') {
+            Some((first, last)) => cpus.extend(first.parse::<usize>().ok()?..=last.parse().ok()?),
+            None => cpus.push(part.parse().ok()?),
+        }
+    }
+    Some(cpus)
+}
+
+/// Логические процессоры того же физического ядра, что и `cpu`, включая его самого.
+fn thread_siblings(cpu: usize) -> Option<Vec<usize>> {
+    let path = format!("/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list");
+    parse_cpu_list(&std::fs::read_to_string(path).ok()?)
+}
+
+/// По одному логическому процессору на физическое ядро: первый из маски процесса.
+/// Процессор, о соседях которого ОС не сообщает, считается отдельным ядром.
+fn one_per_core(logical: &[core_affinity::CoreId]) -> Vec<core_affinity::CoreId> {
+    let mut taken = std::collections::HashSet::new();
+    logical
+        .iter()
+        .copied()
+        .filter(|core| {
+            let siblings = thread_siblings(core.id).unwrap_or_else(|| vec![core.id]);
+            let first = siblings.into_iter().min().unwrap_or(core.id);
+            taken.insert(first)
+        })
+        .collect()
+}
+
+/// Процессоры для кусков. Если физических ядер в маске хватает на все куски,
+/// каждый кусок получает своё ядро; иначе берутся все логические процессоры маски.
+fn chunk_cores(chunk_count: usize) -> ProjectResult<Vec<core_affinity::CoreId>> {
+    let mut logical = core_affinity::get_core_ids()
         .filter(|cores| !cores.is_empty())
-        .ok_or_else(|| ProjectError::InvalidArgs("нет доступных логических процессоров".into()))
+        .ok_or_else(|| ProjectError::InvalidArgs("нет доступных логических процессоров".into()))?;
+    logical.sort_by_key(|core| core.id);
+    let physical = one_per_core(&logical);
+    Ok(if physical.len() >= chunk_count {
+        physical
+    } else {
+        logical
+    })
+}
+
+/// Отпечаток имени узла: номера процессоров разных узлов сравнивать нельзя.
+fn node_key() -> u64 {
+    use std::hash::{Hash, Hasher};
+    let name = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    name.trim().hash(&mut hasher);
+    hasher.finish()
 }
 
 impl Distribution {
@@ -603,6 +740,50 @@ impl Distribution {
         agree_result(ctx, checked)
     }
 
+    /// relative_difference(ctx, local, reference) -> Result<f64, ProjectError>
+    ///
+    /// Наибольшая по всем рангам разность своих ячеек `local` и глобального
+    /// вектора `reference`, делённая на `max(1, наибольший модуль)`.
+    /// Ореол не сравнивается. Коллективный вызов, его делают все ранги.
+    pub fn relative_difference(
+        &self,
+        ctx: &Context,
+        local: &[f64],
+        reference: &[f64],
+    ) -> ProjectResult<f64> {
+        ctx.assert_thread();
+        let checked = if local.len() < self.owned.len()
+            || self.owned.iter().any(|&global| global >= reference.len())
+        {
+            Err(ProjectError::DimensionMismatch(format!(
+                "для сравнения нужно не меньше {} локальных значений и эталон \
+                 со всеми своими номерами, получено {} и {}",
+                self.owned.len(),
+                local.len(),
+                reference.len()
+            )))
+        } else {
+            Ok(())
+        };
+        agree_result(ctx, checked)?;
+
+        let mut largest = [0.0_f64, 1.0_f64];
+        for (&value, &global) in local.iter().zip(&self.owned) {
+            let want = reference[global];
+            let difference = (value - want).abs();
+            largest[0] = if difference.is_nan() {
+                f64::INFINITY
+            } else {
+                largest[0].max(difference)
+            };
+            largest[1] = largest[1].max(value.abs()).max(want.abs());
+        }
+        let mut max = [0.0; 2];
+        ctx.world
+            .all_reduce_into(&largest[..], &mut max[..], SystemOperation::max());
+        Ok(max[0] / max[1])
+    }
+
     /// exchange_halo(ctx, local_of_global, local) -> Result<(), ProjectError>
     ///
     /// Отдаёт правому соседу значения стыка и пишет принятый ореол в хвост `local`.
@@ -720,19 +901,20 @@ impl Distribution {
         ctx.assert_thread();
         let started = time();
         let owned_len = self.owned.len();
-        agree_result(
-            ctx,
-            validate_action(
-                self,
-                grid,
-                local_of_global,
-                u,
-                v,
-                workspace,
-                nthreads,
-                parameters,
-            ),
-        )?;
+        let checked = validate_action(
+            self,
+            grid,
+            local_of_global,
+            u,
+            v,
+            workspace,
+            nthreads,
+            parameters,
+        );
+        let mut sync = time();
+        agree_result(ctx, checked)?;
+        sync = time() - sync;
+
         let mut exchange = time();
         self.exchange_halo(ctx, local_of_global, u)?;
         exchange = time() - exchange;
@@ -749,7 +931,9 @@ impl Distribution {
             element_action,
         );
         compute = time() - compute;
+        let agreed = time();
         agree_result(ctx, forces)?;
+        sync += time() - agreed;
 
         let returned = time();
         self.return_halo(ctx, local_of_global, &mut workspace.force)?;
@@ -765,6 +949,7 @@ impl Distribution {
         timing.calls += 1;
         timing.compute += compute;
         timing.exchange += exchange;
+        timing.sync += sync;
         timing.total += time() - started;
         Ok(())
     }
@@ -841,9 +1026,10 @@ impl Distribution {
     /// prepare(grid, nthreads) -> Result<LocalWorkspace, ProjectError>
     ///
     /// Заводит пул Rayon по потоку на кусок и один раз закрепляет поток `k`
-    /// за процессором `k`. Затем каждый поток первым записывает нули в свой
-    /// буфер и свой отрезок силы. Пул живёт вместе с `LocalWorkspace`, поэтому
-    /// умножения больше не заводят и не закрепляют потоков.
+    /// за `k`-м физическим ядром маски процесса, по одному логическому процессору
+    /// на ядро. Закрепление сверяется с `sched_getcpu`. Затем каждый поток первым
+    /// записывает нули в свой буфер и свой отрезок силы. Пул живёт вместе
+    /// с `LocalWorkspace`, поэтому умножения больше не заводят и не закрепляют потоков.
     pub fn prepare(&self, grid: &Grid, nthreads: usize) -> ProjectResult<LocalWorkspace> {
         if nthreads == 0 {
             return Err(ProjectError::InvalidArgs(
@@ -860,10 +1046,11 @@ impl Distribution {
                 force: Vec::new(),
                 timing: ActionTiming::default(),
                 pool: None,
+                cpus: Vec::new(),
             });
         }
 
-        let cores = available_cores()?;
+        let cores = chunk_cores(chunk_count)?;
         let pool = ThreadPoolBuilder::new()
             .num_threads(chunk_count)
             .thread_name(|chunk| format!("plate-chunk-{chunk}"))
@@ -871,7 +1058,7 @@ impl Distribution {
             .map_err(|error| {
                 ProjectError::InvalidArgs(format!("не удалось завести пул потоков: {error}"))
             })?;
-        on_each_chunk(&pool, |chunk| pin_chunk(cores[chunk % cores.len()], chunk))?;
+        let cpus = on_each_chunk(&pool, |chunk| pin_chunk(cores[chunk % cores.len()], chunk))?;
 
         let owned_len = self.owned.len();
         let local_len = owned_len + self.halo.len();
@@ -892,6 +1079,7 @@ impl Distribution {
             force,
             timing: ActionTiming::default(),
             pool: Some(pool),
+            cpus,
         })
     }
 }
@@ -1030,6 +1218,37 @@ mod tests {
                 name.as_deref(),
                 Some(format!("plate-chunk-{chunk}").as_str())
             );
+        }
+    }
+
+    #[test]
+    fn cpu_lists_are_read_like_the_kernel_writes_them() {
+        assert_eq!(parse_cpu_list("0,32\n"), Some(vec![0, 32]));
+        assert_eq!(parse_cpu_list("0-2,32-33"), Some(vec![0, 1, 2, 32, 33]));
+        assert_eq!(parse_cpu_list("5"), Some(vec![5]));
+        assert_eq!(parse_cpu_list("0-x"), None);
+    }
+
+    #[test]
+    fn chunks_sit_on_distinct_cores_confirmed_by_the_os() {
+        let grid = stage_one();
+        let rank1 = Distribution::new(&grid, 1, 2).unwrap();
+        let workspace = rank1.prepare(&grid, 2).unwrap();
+        let cpus = workspace.cpus();
+        assert_eq!(cpus.len(), workspace.threads());
+        let logical = core_affinity::get_core_ids().unwrap();
+        if one_per_core(&logical).len() >= cpus.len() {
+            let mut cores: Vec<_> = cpus
+                .iter()
+                .map(|&cpu| {
+                    thread_siblings(cpu)
+                        .and_then(|list| list.into_iter().min())
+                        .unwrap_or(cpu)
+                })
+                .collect();
+            cores.sort_unstable();
+            cores.dedup();
+            assert_eq!(cores.len(), cpus.len());
         }
     }
 
