@@ -1,8 +1,9 @@
 //! Подготовленные point-to-point обмены по образцу лекции 5 (`mpi_support`).
 //!
 //! В крейте `mpi` 0.8.2 раздел 3.9 не реализован: `MPI_Send_init` / `Recv_init`
-//! вызываются через `mpi::ffi`. Буферы лежат в `Box<[f64]>` и не меняют адрес
-//! при перемещении `PersistentPair`.
+//! вызываются через `mpi::ffi`. Буфер лежит в `Box<[f64]>` и не меняет адрес
+//! при перемещении [`PersistentSend`] или [`PersistentRecv`].
+//! У каждого объекта один запрос: либо только отправка, либо только приём.
 
 use crate::mpi::Context;
 use mpi::ffi;
@@ -99,68 +100,37 @@ impl<const N: usize> Drop for Requests<'_, N> {
     }
 }
 
-struct Buffers {
-    send: Box<[f64]>,
-    recv: Box<[f64]>,
+fn check_endpoint(context: &Context, peer: i32, tag: i32) {
+    context.assert_thread();
+    assert!((0..context.size()).contains(&peer), "ранг соседа");
+    assert!(
+        (0..=32767).contains(&tag),
+        "метка из переносимого диапазона"
+    );
 }
 
-impl Buffers {
-    fn new(len: usize) -> Self {
-        Self {
-            send: vec![0.0; len].into_boxed_slice(),
-            recv: vec![0.0; len].into_boxed_slice(),
-        }
-    }
-
-    fn validate(&self, input: &[f64], output: &[f64]) {
-        assert_eq!(input.len(), self.send.len(), "длина входного буфера");
-        assert_eq!(output.len(), self.recv.len(), "длина выходного буфера");
-    }
+fn message_count(len: usize) -> i32 {
+    i32::try_from(len).expect("число элементов не помещается в счётчик MPI")
 }
 
-/// Два постоянных запроса с собственными неподвижными буферами.
+/// Постоянная отправка одному соседу. Запрос один: приёма нет.
 ///
-/// Все процессы заранее согласуют партнёров, метки и длины. [`exchange`]
-/// завершает обмен до возврата; перемещение объекта не перемещает буферы.
-pub struct PersistentPair<'ctx> {
-    // Неактивные запросы освобождаются раньше памяти буферов.
-    requests: Requests<'ctx, 2>,
-    buffers: Buffers,
+/// Запросы освобождаются раньше памяти буфера.
+pub struct PersistentSend<'ctx> {
+    requests: Requests<'ctx, 1>,
+    buffer: Box<[f64]>,
 }
 
-impl<'ctx> PersistentPair<'ctx> {
-    /// Пара с одним партнёром: отправка ему и приём от него.
-    pub fn new(context: &'ctx Context, peer: i32, tag: i32, len: usize) -> Self {
-        Self::with_peers(context, peer, peer, tag, len)
-    }
-
-    /// Приём от `source` и отправка процессу `destination`.
-    pub fn with_peers(
-        context: &'ctx Context,
-        source: i32,
-        destination: i32,
-        tag: i32,
-        len: usize,
-    ) -> Self {
-        context.assert_thread();
-        assert!(
-            (0..context.size()).contains(&source),
-            "ранг отправителя"
-        );
-        assert!(
-            (0..context.size()).contains(&destination),
-            "ранг получателя"
-        );
-        assert!(
-            (0..=32767).contains(&tag),
-            "метка из переносимого диапазона"
-        );
-        let count = i32::try_from(len).expect("число элементов не помещается в счётчик MPI");
-        let mut buffers = Buffers::new(len);
+impl<'ctx> PersistentSend<'ctx> {
+    /// Подготовить `MPI_Send_init` процессу `destination`.
+    pub fn new(context: &'ctx Context, destination: i32, tag: i32, len: usize) -> Self {
+        check_endpoint(context, destination, tag);
+        let count = message_count(len);
+        let buffer = vec![0.0; len].into_boxed_slice();
         let mut requests = Requests::new(context);
         let code = unsafe {
             ffi::MPI_Send_init(
-                buffers.send.as_ptr().cast(),
+                buffer.as_ptr().cast(),
                 count,
                 f64::equivalent_datatype().as_raw(),
                 destination,
@@ -170,27 +140,53 @@ impl<'ctx> PersistentPair<'ctx> {
             )
         };
         requests.registered(code);
+        Self { requests, buffer }
+    }
+
+    /// Скопировать `input` в буфер и дождаться завершения отправки.
+    pub fn send(&mut self, input: &[f64]) {
+        self.requests.assert_inactive();
+        assert_eq!(input.len(), self.buffer.len(), "длина входного буфера");
+        self.buffer.copy_from_slice(input);
+        self.requests.complete();
+    }
+}
+
+/// Постоянный приём от одного соседа. Запрос один: отправки нет.
+///
+/// Запросы освобождаются раньше памяти буфера.
+pub struct PersistentRecv<'ctx> {
+    requests: Requests<'ctx, 1>,
+    buffer: Box<[f64]>,
+}
+
+impl<'ctx> PersistentRecv<'ctx> {
+    /// Подготовить `MPI_Recv_init` от процесса `source`.
+    pub fn new(context: &'ctx Context, source: i32, tag: i32, len: usize) -> Self {
+        check_endpoint(context, source, tag);
+        let count = message_count(len);
+        let mut buffer = vec![0.0; len].into_boxed_slice();
+        let mut requests = Requests::new(context);
         let code = unsafe {
             ffi::MPI_Recv_init(
-                buffers.recv.as_mut_ptr().cast(),
+                buffer.as_mut_ptr().cast(),
                 count,
                 f64::equivalent_datatype().as_raw(),
                 source,
                 tag,
                 context.world.as_raw(),
-                &mut requests.handles[1],
+                &mut requests.handles[0],
             )
         };
         requests.registered(code);
-        Self { requests, buffers }
+        Self { requests, buffer }
     }
 
-    /// Скопировать `input` в send-буфер, выполнить Start/Wait, записать приём в `output`.
-    pub fn exchange(&mut self, input: &[f64], output: &mut [f64]) {
+    /// Дождаться приёма и записать буфер в `output`.
+    pub fn recv(&mut self, output: &mut [f64]) {
         self.requests.assert_inactive();
-        self.buffers.validate(input, output);
-        self.buffers.send.copy_from_slice(input);
+        assert_eq!(output.len(), self.buffer.len(), "длина выходного буфера");
         self.requests.complete();
-        output.copy_from_slice(&self.buffers.recv);
+        output.copy_from_slice(&self.buffer);
     }
 }
