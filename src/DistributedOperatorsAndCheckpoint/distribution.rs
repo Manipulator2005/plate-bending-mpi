@@ -103,6 +103,50 @@ pub fn send_right_column(
     pair.exchange(send_to_right, from_right);
 }
 
+/// Выполнить оператор для текущего ранга MPI.
+///
+/// Перед элементным циклом — обмен A стыкового столбца `u`:
+/// 1. с левым соседом ([`prepare_receive_left_column`] / [`receive_left_column`]);
+/// 2. с правым ([`prepare_send_right_column`] / [`send_right_column`]).
+///
+/// Один и тот же порядок на всех рангах: иначе взаимная блокировка.
+/// В фазе `u` налево обычно шлют нули и принимают ореол; направо отдают
+/// свой правый столбец `u` и принимают служебный буфер.
+pub fn mpi_operator(
+    operator: &dyn Fn(&Grid, usize, usize, &mut [f64]) -> ProjectResult<Vec<f64>>,
+    grid: &Grid,
+    ctx: &Context,
+    left_u: Option<&mut PersistentPair<'_>>,
+    right_u: Option<&mut PersistentPair<'_>>,
+    send_to_left: &[f64],
+    left_column: &mut [f64],
+    send_to_right: &[f64],
+    from_right: &mut [f64],
+) -> ProjectResult<Vec<f64>> {
+    let rank = ctx.rank() as usize;
+    let size = ctx.size() as usize;
+
+    let (local_start, local_width) = split_grid(rank, size, grid);
+
+    // Обмен A: сначала левый стык, затем правый — одинаково на каждом ранге.
+    if let Some(pair) = left_u {
+        receive_left_column(pair, send_to_left, left_column);
+    }
+    if let Some(pair) = right_u {
+        send_right_column(pair, send_to_right, from_right);
+    }
+
+    let mut local_res = vec![0.0; LOCAL_SYSTEM_SIZE];
+    for i in local_start..local_start + local_width {
+        for j in 0..grid.n_y() {
+            operator(grid, i, j, &mut local_res)?;
+        }
+    }
+
+    let _ = (ctx, local_start, local_width);
+    Ok(local_res)
+}
+
 #[cfg(test)]
 mod tests {
     use super::split_grid;

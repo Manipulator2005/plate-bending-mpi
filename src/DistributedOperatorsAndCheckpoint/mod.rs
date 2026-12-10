@@ -9,5 +9,6 @@
 pub mod distribution;
 
 pub use distribution::{
-    prepare_receive_left_column, prepare_send_right_column, receive_left_column, send_right_column,
+    mpi_operator, prepare_receive_left_column, prepare_send_right_column, receive_left_column,
+    send_right_column,
 };
