@@ -1,8 +1,8 @@
-//! Полосы столбцов элементов и обмен на левом стыке через `PersistentPair`.
+//! Полосы столбцов элементов и односторонний обмен стыкового столбца `u`.
 
 use crate::errors::ProjectResult;
 use crate::grid::Grid;
-use crate::mpi::{Context, PersistentPair};
+use crate::mpi::{Context, PersistentRecv, PersistentSend};
 
 /// Тег обмена значений `u` на вертикальном стыке полос.
 pub const TAG_U_COLUMN: i32 = 1;
@@ -27,113 +27,96 @@ fn split_grid(rank: usize, size: usize, grid: &Grid) -> (usize, usize) {
     (start, width)
 }
 
-/// Число `f64` в одном узловом столбце: 4 компоненты × линии `y`.
-pub fn column_dofs(grid: &Grid) -> usize {
-    4 * grid.y_lines().len()
+/// Есть чужой столбец слева: своя полоса не пуста и не начинается с нуля.
+fn needs_left_column(rank: usize, size: usize, grid: &Grid) -> bool {
+    let (start, width) = split_grid(rank, size, grid);
+    width > 0 && start > 0
 }
 
-/// Подготовить пару send/recv с левым соседом для стыкового столбца `u`.
+/// Есть сосед справа, которому нужен наш правый столбец.
+fn needs_right_column(rank: usize, size: usize, grid: &Grid) -> bool {
+    let (start, width) = split_grid(rank, size, grid);
+    width > 0 && start + width < grid.n_x()
+}
+
+/// Подготовить приём левого стыкового столбца `u` от ранга `rank - 1`.
 ///
-/// У ранга 0 левого соседа нет. На каждом применении оператора вызывают
-/// [`receive_left_column`]: он копирует `send_to_left` в буфер, делает
-/// `Start`/`Wait` и пишет принятый столбец в `left_column`.
+/// Только `MPI_Recv_init`: ранг ничего не отправляет налево. У ранга без
+/// левого стыка — `None` (ранг 0 и пустые хвосты).
 pub fn prepare_receive_left_column<'a>(
     ctx: &'a Context,
     grid: &Grid,
-) -> Option<PersistentPair<'a>> {
-    let rank = ctx.rank();
-    if rank == 0 {
+) -> Option<PersistentRecv<'a>> {
+    let rank = ctx.rank() as usize;
+    let size = ctx.size() as usize;
+    if !needs_left_column(rank, size, grid) {
         return None;
     }
-    Some(PersistentPair::new(
+    Some(PersistentRecv::new(
         ctx,
-        rank - 1,
+        ctx.rank() - 1,
         TAG_U_COLUMN,
-        column_dofs(grid),
+        grid.column_dofs(),
     ))
 }
 
-/// Подготовить пару с правым соседом: отправка ему правого стыкового столбца.
+/// Подготовить отправку правого стыкового столбца рангу `rank + 1`.
 ///
-/// Парная сторона к [`prepare_receive_left_column`]: тот же тег и длина.
-pub fn prepare_send_right_column<'a>(ctx: &'a Context, grid: &Grid) -> Option<PersistentPair<'a>> {
-    let rank = ctx.rank();
-    let size = ctx.size();
-    if rank + 1 >= size {
+/// Только `MPI_Send_init`. Парная сторона к [`prepare_receive_left_column`]:
+/// тот же тег и длина. У последнего ранга с элементами — `None`.
+pub fn prepare_send_right_column<'a>(
+    ctx: &'a Context,
+    grid: &Grid,
+) -> Option<PersistentSend<'a>> {
+    let rank = ctx.rank() as usize;
+    let size = ctx.size() as usize;
+    if !needs_right_column(rank, size, grid) {
         return None;
     }
-    let (start, width) = split_grid(rank as usize, size as usize, grid);
-    if width == 0 {
-        return None;
-    }
-    let col_end = start + width;
-    if col_end >= grid.n_x() {
-        return None;
-    }
-    Some(PersistentPair::new(
+    Some(PersistentSend::new(
         ctx,
-        rank + 1,
+        ctx.rank() + 1,
         TAG_U_COLUMN,
-        column_dofs(grid),
+        grid.column_dofs(),
     ))
 }
 
-/// Обмен с левым соседом по заранее подготовленной паре.
-///
-/// Как `PersistentPair::exchange` в лекции: до возврата приём завершён.
-/// `send_to_left` — что уходит налево (для фазы `u` часто нули); `left_column`
-/// — принятый стыковой столбец ореола.
-pub fn receive_left_column(
-    pair: &mut PersistentPair<'_>,
-    send_to_left: &[f64],
-    left_column: &mut [f64],
-) {
-    pair.exchange(send_to_left, left_column);
+/// Принять левый стыковой столбец. До возврата `Wait` завершён.
+pub fn receive_left_column(recv: &mut PersistentRecv<'_>, left_column: &mut [f64]) {
+    recv.recv(left_column);
 }
 
-/// Обмен с правым соседом: отдать ему правый стыковой столбец.
-///
-/// Парная сторона к [`receive_left_column`]. В фазе `u` `send_to_right` —
-/// свой правый узловой столбец, `from_right` — служебный буфер той же длины.
-pub fn send_right_column(
-    pair: &mut PersistentPair<'_>,
-    send_to_right: &[f64],
-    from_right: &mut [f64],
-) {
-    pair.exchange(send_to_right, from_right);
+/// Отправить правый стыковой столбец соседу справа. До возврата `Wait` завершён.
+pub fn send_right_column(send: &mut PersistentSend<'_>, right_column: &[f64]) {
+    send.send(right_column);
 }
 
 /// Выполнить оператор для текущего ранга MPI.
 ///
-/// Перед элементным циклом — обмен A стыкового столбца `u`:
-/// 1. с левым соседом ([`prepare_receive_left_column`] / [`receive_left_column`]);
-/// 2. с правым ([`prepare_send_right_column`] / [`send_right_column`]).
-///
-/// Один и тот же порядок на всех рангах: иначе взаимная блокировка.
-/// В фазе `u` налево обычно шлют нули и принимают ореол; направо отдают
-/// свой правый столбец `u` и принимают служебный буфер.
+/// `from_left` и `to_right` готовят один раз снаружи
+/// ([`prepare_receive_left_column`], [`prepare_send_right_column`]) и передают
+/// на каждый вызов. Перед элементным циклом — обмен A: сначала `Wait` приёма
+/// слева, потом `Wait` отправки направо. `left_column` пишется только если
+/// есть `from_left`, `right_column` читается только если есть `to_right`.
 pub fn mpi_operator(
     operator: &dyn Fn(&Grid, usize, usize, &mut [f64]) -> ProjectResult<Vec<f64>>,
     grid: &Grid,
     ctx: &Context,
-    left_u: Option<&mut PersistentPair<'_>>,
-    right_u: Option<&mut PersistentPair<'_>>,
-    send_to_left: &[f64],
+    from_left: Option<&mut PersistentRecv<'_>>,
+    to_right: Option<&mut PersistentSend<'_>>,
     left_column: &mut [f64],
-    send_to_right: &[f64],
-    from_right: &mut [f64],
+    right_column: &[f64],
 ) -> ProjectResult<Vec<f64>> {
     let rank = ctx.rank() as usize;
     let size = ctx.size() as usize;
 
     let (local_start, local_width) = split_grid(rank, size, grid);
 
-    // Обмен A: сначала левый стык, затем правый — одинаково на каждом ранге.
-    if let Some(pair) = left_u {
-        receive_left_column(pair, send_to_left, left_column);
+    if let Some(recv) = from_left {
+        receive_left_column(recv, left_column);
     }
-    if let Some(pair) = right_u {
-        send_right_column(pair, send_to_right, from_right);
+    if let Some(send) = to_right {
+        send_right_column(send, right_column);
     }
 
     let mut local_res = vec![0.0; LOCAL_SYSTEM_SIZE];
