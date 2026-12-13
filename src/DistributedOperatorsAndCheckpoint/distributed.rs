@@ -1,19 +1,16 @@
 //! Полосы столбцов элементов и односторонний обмен стыкового столбца `u`.
 
-use crate::errors::ProjectResult;
 use crate::grid::Grid;
 use crate::mpi::{Context, PersistentRecv, PersistentSend};
 
 /// Тег обмена значений `u` на вертикальном стыке полос.
 pub const TAG_U_COLUMN: i32 = 1;
 
-const LOCAL_SYSTEM_SIZE: usize = 16;
-
 /// Разделить столбцы элементов между рангами.
 ///
 /// Первые `n_x % size` рангов получают на один столбец больше.
 /// Возвращает `(start, width)`: полуинтервал столбцов `[start, start + width)`.
-fn split_grid(rank: usize, size: usize, grid: &Grid) -> (usize, usize) {
+pub(super) fn split_grid(rank: usize, size: usize, grid: &Grid) -> (usize, usize) {
     debug_assert!(size > 0);
     let n_x = grid.n_x();
     let base = n_x / size;
@@ -64,10 +61,7 @@ pub fn prepare_receive_left_column<'a>(
 ///
 /// Только `MPI_Send_init`. Парная сторона к [`prepare_receive_left_column`]:
 /// тот же тег и длина. У последнего ранга с элементами — `None`.
-pub fn prepare_send_right_column<'a>(
-    ctx: &'a Context,
-    grid: &Grid,
-) -> Option<PersistentSend<'a>> {
+pub fn prepare_send_right_column<'a>(ctx: &'a Context, grid: &Grid) -> Option<PersistentSend<'a>> {
     let rank = ctx.rank() as usize;
     let size = ctx.size() as usize;
     if !needs_right_column(rank, size, grid) {
@@ -89,45 +83,6 @@ pub fn receive_left_column(recv: &mut PersistentRecv<'_>, left_column: &mut [f64
 /// Отправить правый стыковой столбец соседу справа. До возврата `Wait` завершён.
 pub fn send_right_column(send: &mut PersistentSend<'_>, right_column: &[f64]) {
     send.send(right_column);
-}
-
-/// Выполнить оператор для текущего ранга MPI.
-///
-/// `from_left` и `to_right` готовят один раз снаружи
-/// ([`prepare_receive_left_column`], [`prepare_send_right_column`]) и передают
-/// на каждый вызов. Перед элементным циклом — обмен A: сначала `Wait` приёма
-/// слева, потом `Wait` отправки направо. `left_column` пишется только если
-/// есть `from_left`, `right_column` читается только если есть `to_right`.
-pub fn mpi_operator(
-    operator: &dyn Fn(&Grid, usize, usize, &mut [f64]) -> ProjectResult<Vec<f64>>,
-    grid: &Grid,
-    ctx: &Context,
-    from_left: Option<&mut PersistentRecv<'_>>,
-    to_right: Option<&mut PersistentSend<'_>>,
-    left_column: &mut [f64],
-    right_column: &[f64],
-) -> ProjectResult<Vec<f64>> {
-    let rank = ctx.rank() as usize;
-    let size = ctx.size() as usize;
-
-    let (local_start, local_width) = split_grid(rank, size, grid);
-
-    if let Some(recv) = from_left {
-        receive_left_column(recv, left_column);
-    }
-    if let Some(send) = to_right {
-        send_right_column(send, right_column);
-    }
-
-    let mut local_res = vec![0.0; LOCAL_SYSTEM_SIZE];
-    for i in local_start..local_start + local_width {
-        for j in 0..grid.n_y() {
-            operator(grid, i, j, &mut local_res)?;
-        }
-    }
-
-    let _ = (ctx, local_start, local_width);
-    Ok(local_res)
 }
 
 #[cfg(test)]

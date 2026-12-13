@@ -4,11 +4,13 @@
 //! на полосе с обменом ореола, решает укороченную систему на своих
 //! неизвестных и пишет полную контрольную точку через MPI-IO.
 //!
-//! - [`distribution`] — полосы элементов, владение узлами и ореол;
+//! - [`distributed`] — полосы элементов и обмен стыковым столбцом;
+//! - [`distributed_operator`] — действие оператора на узлах ранга;
 
-pub mod distribution;
+pub mod distributed;
+pub mod distributed_operator;
 
-pub use distribution::{
-    mpi_operator, prepare_receive_left_column, prepare_send_right_column, receive_left_column,
-    send_right_column,
+pub use distributed::{
+    prepare_receive_left_column, prepare_send_right_column, receive_left_column, send_right_column,
 };
+pub use distributed_operator::mpi_operator;
