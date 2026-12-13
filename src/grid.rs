@@ -44,6 +44,11 @@ impl Grid {
         4 * self.n_nodes()
     }
 
+    /// Число `f64` в одном узловом столбце: 4 компоненты × линии `y`.
+    pub fn column_dofs(&self) -> usize {
+        4 * self.y_lines().len()
+    }
+
     /// То же, что \(L_x\): длина сетки вдоль x.
     pub fn lx(&self) -> f64 {
         self.x[self.x.len() - 1]
