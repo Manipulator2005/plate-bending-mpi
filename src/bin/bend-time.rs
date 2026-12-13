@@ -21,7 +21,7 @@ use plate_bending::BfsAndGeometry::bending::bending_action;
 use plate_bending::BfsAndGeometry::viscous::viscous_action;
 use plate_bending::errors::{ProjectError, ProjectResult};
 use plate_bending::grid::Grid;
-use plate_bending::mpi::{ActionTiming, Context, Distribution, LocalWorkspace};
+use plate_bending::mpi::{ActionTiming, Bending, Context, Distribution, LocalMultiply, LocalWorkspace};
 
 const HEADER: &str = "operator,np,threads,cells,dofs,warmup,calls,repeats,\
 compute_s,exchange_s,sync_s,total_s,total_min_s,total_max_s,rel_difference";
@@ -29,6 +29,10 @@ compute_s,exchange_s,sync_s,total_s,total_min_s,total_max_s,rel_difference";
 const TOLERANCE: f64 = 1e-7;
 const FLEXURAL: f64 = 1.0;
 const NU: f64 = 0.3;
+const BENDING: Bending = Bending {
+    flexural: FLEXURAL,
+    nu: NU,
+};
 
 struct Run {
     cells: usize,
@@ -278,15 +282,16 @@ fn execute(ctx: &Context, run: &Run) -> ProjectResult<()> {
         &serial_bending,
         |u, v, workspace| {
             dist.distributed_bending(
-                ctx,
-                &grid,
-                &table,
-                FLEXURAL,
-                NU,
-                u,
-                v,
-                workspace,
-                run.threads,
+                &mut LocalMultiply {
+                    ctx,
+                    grid: &grid,
+                    local_of_global: &table,
+                    u,
+                    v,
+                    workspace,
+                    nthreads: run.threads,
+                },
+                BENDING,
             )
         },
     )?;
@@ -309,16 +314,17 @@ fn execute(ctx: &Context, run: &Run) -> ProjectResult<()> {
         &serial_viscous,
         |u, v, workspace| {
             dist.distributed_viscous(
-                ctx,
-                &grid,
-                &table,
+                &mut LocalMultiply {
+                    ctx,
+                    grid: &grid,
+                    local_of_global: &table,
+                    u,
+                    v,
+                    workspace,
+                    nthreads: run.threads,
+                },
                 &stage_two_eta,
-                FLEXURAL,
-                NU,
-                u,
-                v,
-                workspace,
-                run.threads,
+                BENDING,
             )
         },
     )?;

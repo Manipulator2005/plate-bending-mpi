@@ -43,6 +43,25 @@ pub struct LocalWorkspace {
     cpus: Vec<usize>,
 }
 
+/// Изгибная жёсткость `D` и коэффициент Пуассона.
+#[derive(Clone, Copy, Debug)]
+pub struct Bending {
+    pub flexural: f64,
+    pub nu: f64,
+}
+
+/// Среда, сетка, таблица локальных номеров, векторы `u` и `v`,
+/// буферы из `prepare` и число кусков. Умножение прибавляет силу к `v`.
+pub struct LocalMultiply<'a> {
+    pub ctx: &'a Context,
+    pub grid: &'a Grid,
+    pub local_of_global: &'a [Option<usize>],
+    pub u: &'a mut [f64],
+    pub v: &'a mut [f64],
+    pub workspace: &'a mut LocalWorkspace,
+    pub nthreads: usize,
+}
+
 impl LocalWorkspace {
     /// Число потоков пула, равное числу кусков.
     pub fn threads(&self) -> usize {
@@ -240,8 +259,11 @@ fn exchange_buffers<T: Equivalence>(
     });
 }
 
-fn check_bending_material(flexural: f64, nu: f64) -> ProjectResult<()> {
-    if !flexural.is_finite() || flexural <= 0.0 || !(-1.0 < nu && nu < 0.5) {
+fn check_bending_material(bending: Bending) -> ProjectResult<()> {
+    if !bending.flexural.is_finite()
+        || bending.flexural <= 0.0
+        || !(-1.0 < bending.nu && bending.nu < 0.5)
+    {
         return Err(ProjectError::InvalidArgs(
             "D должно быть конечным и положительным, а nu лежать в (-1, 0.5)".into(),
         ));
@@ -264,19 +286,13 @@ fn agree_result<T>(ctx: &Context, local: ProjectResult<T>) -> ProjectResult<T> {
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn validate_action(
     distribution: &Distribution,
-    grid: &Grid,
-    local_of_global: &[Option<usize>],
-    u: &[f64],
-    v: &[f64],
-    workspace: &LocalWorkspace,
-    nthreads: usize,
+    multiply: &LocalMultiply<'_>,
     parameters: ProjectResult<()>,
 ) -> ProjectResult<()> {
     parameters?;
-    if nthreads == 0 {
+    if multiply.nthreads == 0 {
         return Err(ProjectError::InvalidArgs(
             "число кусков должно быть положительным".into(),
         ));
@@ -284,21 +300,27 @@ fn validate_action(
 
     let owned_len = distribution.owned.len();
     let local_len = owned_len + distribution.halo.len();
-    if u.len() != local_len || v.len() != local_len || local_of_global.len() != grid.n_dofs() {
+    if multiply.u.len() != local_len
+        || multiply.v.len() != local_len
+        || multiply.local_of_global.len() != multiply.grid.n_dofs()
+    {
         return Err(ProjectError::DimensionMismatch(format!(
             "ожидались u и v длины {local_len} и таблица длины {}, \
              получены длины {}, {} и {}",
-            grid.n_dofs(),
-            u.len(),
-            v.len(),
-            local_of_global.len()
+            multiply.grid.n_dofs(),
+            multiply.u.len(),
+            multiply.v.len(),
+            multiply.local_of_global.len()
         )));
     }
-    let chunk_count = nthreads.min(distribution.elements.len() * grid.n_y());
-    let buffers_match = workspace.force.len() == local_len
-        && workspace.partials.len() == chunk_count
-        && workspace.threads() == chunk_count
-        && workspace
+    let chunk_count = multiply
+        .nthreads
+        .min(distribution.elements.len() * multiply.grid.n_y());
+    let buffers_match = multiply.workspace.force.len() == local_len
+        && multiply.workspace.partials.len() == chunk_count
+        && multiply.workspace.threads() == chunk_count
+        && multiply
+            .workspace
             .partials
             .iter()
             .all(|partial| partial.len() == local_len);
@@ -307,26 +329,26 @@ fn validate_action(
             "рабочие буферы не совпадают с разрезом: ожидались {chunk_count} \
              кусков длины {local_len} и столько же потоков, получены {} кусков, \
              {} потоков и сила длины {}",
-            workspace.partials.len(),
-            workspace.threads(),
-            workspace.force.len()
+            multiply.workspace.partials.len(),
+            multiply.workspace.threads(),
+            multiply.workspace.force.len()
         )));
     }
     if distribution.elements.start > distribution.elements.end
-        || distribution.elements.end > grid.n_x()
+        || distribution.elements.end > multiply.grid.n_x()
     {
         return Err(ProjectError::OutOfBounds(format!(
             "полоса {:?} выходит за пределы {} столбцов элементов",
             distribution.elements,
-            grid.n_x()
+            multiply.grid.n_x()
         )));
     }
 
     if let Some(left) = &distribution.from_left {
-        local_slots(left, local_of_global, owned_len..local_len)?;
+        local_slots(left, multiply.local_of_global, owned_len..local_len)?;
     }
     if let Some(right) = &distribution.to_right {
-        local_slots(right, local_of_global, 0..owned_len)?;
+        local_slots(right, multiply.local_of_global, 0..owned_len)?;
     }
     Ok(())
 }
@@ -355,28 +377,32 @@ fn local_degrees(
     Ok(slots)
 }
 
+/// Столбцы прямоугольников ранга и поле `u`, из которого читаются их степени свободы.
+struct ElementColumns<'a> {
+    elements: std::ops::Range<usize>,
+    grid: &'a Grid,
+    local_of_global: &'a [Option<usize>],
+    u: &'a [f64],
+}
+
 /// Силы прямоугольников одного куска. Пишет только в буфер, которого коснулся этот поток.
-#[allow(clippy::too_many_arguments)]
 fn add_chunk(
     chunk: usize,
-    elements: std::ops::Range<usize>,
-    grid: &Grid,
-    local_of_global: &[Option<usize>],
-    u: &[f64],
+    columns: &ElementColumns<'_>,
     chunk_count: usize,
     partial: &mut [f64],
     element_action: &impl Fn(usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]>,
 ) -> ProjectResult<()> {
-    let local_len = u.len();
-    let columns = elements.len();
-    let element_count = columns * grid.n_y();
+    let local_len = columns.u.len();
+    let n_columns = columns.elements.len();
+    let element_count = n_columns * columns.grid.n_y();
     write_zeros(partial);
     for element in chunk_idx(chunk, element_count, chunk_count) {
-        let i = elements.start + element % columns;
-        let j = element / columns;
-        let global_dofs = grid.element_dofs(i, j)?;
-        let slots = local_degrees(local_of_global, local_len, &global_dofs, i, j)?;
-        let element_input = slots.map(|index| u[index]);
+        let i = columns.elements.start + element % n_columns;
+        let j = element / n_columns;
+        let global_dofs = columns.grid.element_dofs(i, j)?;
+        let slots = local_degrees(columns.local_of_global, local_len, &global_dofs, i, j)?;
+        let element_input = slots.map(|index| columns.u[index]);
         let force = element_action(i, j, &element_input)?;
         for (index, value) in slots.into_iter().zip(force) {
             partial[index] += value;
@@ -398,19 +424,15 @@ fn reduce_chunk(force_chunk: &mut [f64], start: usize, partials: &[Vec<f64>]) {
 }
 
 /// Силы своих прямоугольников. MPI не вызывается: обмен к этому моменту уже завершён.
-#[allow(clippy::too_many_arguments)]
 fn element_forces(
-    elements: std::ops::Range<usize>,
-    grid: &Grid,
-    local_of_global: &[Option<usize>],
-    u: &[f64],
+    columns: &ElementColumns<'_>,
     owned_len: usize,
     nthreads: usize,
     workspace: &mut LocalWorkspace,
     element_action: impl Fn(usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]> + Sync,
 ) -> ProjectResult<()> {
-    let columns = elements.len();
-    let element_count = columns * grid.n_y();
+    let n_columns = columns.elements.len();
+    let element_count = n_columns * columns.grid.n_y();
     let chunk_count = nthreads.min(element_count);
     let LocalWorkspace {
         partials,
@@ -426,10 +448,7 @@ fn element_forces(
     on_each_chunk(pool, |chunk| {
         add_chunk(
             chunk,
-            elements.clone(),
-            grid,
-            local_of_global,
-            u,
+            columns,
             chunk_count,
             &mut take(&partial_slots[chunk]),
             &element_action,
@@ -885,67 +904,60 @@ impl Distribution {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn distributed_action(
         &self,
-        ctx: &Context,
-        grid: &Grid,
-        local_of_global: &[Option<usize>],
-        u: &mut [f64],
-        v: &mut [f64],
-        workspace: &mut LocalWorkspace,
-        nthreads: usize,
+        multiply: &mut LocalMultiply<'_>,
         parameters: ProjectResult<()>,
         element_action: impl Fn(usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]> + Sync,
     ) -> ProjectResult<()> {
-        ctx.assert_thread();
+        multiply.ctx.assert_thread();
         let started = time();
         let owned_len = self.owned.len();
-        let checked = validate_action(
-            self,
-            grid,
-            local_of_global,
-            u,
-            v,
-            workspace,
-            nthreads,
-            parameters,
-        );
+        let checked = validate_action(self, multiply, parameters);
         let mut sync = time();
-        agree_result(ctx, checked)?;
+        agree_result(multiply.ctx, checked)?;
         sync = time() - sync;
 
         let mut exchange = time();
-        self.exchange_halo(ctx, local_of_global, u)?;
+        self.exchange_halo(multiply.ctx, multiply.local_of_global, multiply.u)?;
         exchange = time() - exchange;
 
         let mut compute = time();
         let forces = element_forces(
-            self.elements.clone(),
-            grid,
-            local_of_global,
-            u,
+            &ElementColumns {
+                elements: self.elements.clone(),
+                grid: multiply.grid,
+                local_of_global: multiply.local_of_global,
+                u: multiply.u,
+            },
             owned_len,
-            nthreads,
-            workspace,
+            multiply.nthreads,
+            multiply.workspace,
             element_action,
         );
         compute = time() - compute;
         let agreed = time();
-        agree_result(ctx, forces)?;
+        agree_result(multiply.ctx, forces)?;
         sync += time() - agreed;
 
         let returned = time();
-        self.return_halo(ctx, local_of_global, &mut workspace.force)?;
+        self.return_halo(
+            multiply.ctx,
+            multiply.local_of_global,
+            &mut multiply.workspace.force,
+        )?;
         exchange += time() - returned;
 
         let summed = time();
-        for (output, contribution) in v[..owned_len].iter_mut().zip(&workspace.force[..owned_len]) {
+        for (output, contribution) in multiply.v[..owned_len]
+            .iter_mut()
+            .zip(&multiply.workspace.force[..owned_len])
+        {
             *output += *contribution;
         }
         compute += time() - summed;
 
-        let timing = &mut workspace.timing;
+        let timing = &mut multiply.workspace.timing;
         timing.calls += 1;
         timing.compute += compute;
         timing.exchange += exchange;
@@ -954,73 +966,40 @@ impl Distribution {
         Ok(())
     }
 
-    /// distributed_bending(ctx, grid, local_of_global, flexural, nu, u, v, workspace, nthreads)
-    /// -> Result<(), ProjectError>
+    /// distributed_bending(multiply, bending) -> Result<(), ProjectError>
     ///
     /// Прибавляет `K u` к своим ячейкам `v`: обмен поля, силы своих прямоугольников,
-    /// возврат сил фиктивных узлов. `workspace` берётся из `prepare` с тем же `nthreads`.
-    #[allow(clippy::too_many_arguments)]
+    /// возврат сил фиктивных узлов. `multiply.workspace` берётся из `prepare`
+    /// с тем же `multiply.nthreads`.
     pub fn distributed_bending(
         &self,
-        ctx: &Context,
-        grid: &Grid,
-        local_of_global: &[Option<usize>],
-        flexural: f64,
-        nu: f64,
-        u: &mut [f64],
-        v: &mut [f64],
-        workspace: &mut LocalWorkspace,
-        nthreads: usize,
+        multiply: &mut LocalMultiply<'_>,
+        bending: Bending,
     ) -> ProjectResult<()> {
-        self.distributed_action(
-            ctx,
-            grid,
-            local_of_global,
-            u,
-            v,
-            workspace,
-            nthreads,
-            check_bending_material(flexural, nu),
-            |i, j, values| {
-                element_bending_action(grid.h_xi(i)?, grid.h_yi(j)?, flexural, nu, values)
-            },
-        )
+        let grid = multiply.grid;
+        let Bending { flexural, nu } = bending;
+        self.distributed_action(multiply, check_bending_material(bending), |i, j, values| {
+            element_bending_action(grid.h_xi(i)?, grid.h_yi(j)?, flexural, nu, values)
+        })
     }
 
-    /// distributed_viscous(ctx, grid, local_of_global, eta, flexural, nu, u, v, workspace, nthreads)
-    /// -> Result<(), ProjectError>
+    /// distributed_viscous(multiply, eta, bending) -> Result<(), ProjectError>
     ///
     /// Прибавляет `C_b u` к своим ячейкам `v`. Те же шаги, что у `distributed_bending`,
     /// сила прямоугольника — `element_viscous_action` с вязкостью `eta(x, y)`.
     /// Недопустимая вязкость в своём прямоугольнике останавливает все ранги.
-    #[allow(clippy::too_many_arguments)]
     pub fn distributed_viscous(
         &self,
-        ctx: &Context,
-        grid: &Grid,
-        local_of_global: &[Option<usize>],
+        multiply: &mut LocalMultiply<'_>,
         eta: &(impl Fn(f64, f64) -> f64 + Sync),
-        flexural: f64,
-        nu: f64,
-        u: &mut [f64],
-        v: &mut [f64],
-        workspace: &mut LocalWorkspace,
-        nthreads: usize,
+        bending: Bending,
     ) -> ProjectResult<()> {
-        self.distributed_action(
-            ctx,
-            grid,
-            local_of_global,
-            u,
-            v,
-            workspace,
-            nthreads,
-            check_bending_material(flexural, nu),
-            |i, j, values| {
-                let rectangle = Rectangle::from_grid(grid, i, j)?;
-                element_viscous_action(rectangle, eta, flexural, nu, values)
-            },
-        )
+        let grid = multiply.grid;
+        let Bending { flexural, nu } = bending;
+        self.distributed_action(multiply, check_bending_material(bending), |i, j, values| {
+            let rectangle = Rectangle::from_grid(grid, i, j)?;
+            element_viscous_action(rectangle, eta, flexural, nu, values)
+        })
     }
 
     /// prepare(grid, nthreads) -> Result<LocalWorkspace, ProjectError>

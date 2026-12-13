@@ -8,7 +8,7 @@ use plate_bending::BfsAndGeometry::bending::bending_action;
 use plate_bending::BfsAndGeometry::viscous::viscous_action;
 use plate_bending::errors::{ProjectError, ProjectResult};
 use plate_bending::grid::Grid;
-use plate_bending::mpi::{ActionTiming, Context, Distribution, LocalWorkspace, NeighborDofs};
+use plate_bending::mpi::{ActionTiming, Bending, Context, Distribution, LocalMultiply, LocalWorkspace, NeighborDofs};
 
 fn stage_one() -> Grid {
     Grid::new(&[0.0, 0.2, 0.5, 0.8, 1.0], &[0.0, 0.25, 0.5, 0.75, 1.0]).unwrap()
@@ -203,7 +203,21 @@ fn distributed_actions_match_serial(ctx: &Context, grid: &Grid) -> bool {
             &serial_bending,
             nthreads,
             |u, v, workspace, threads| {
-                dist.distributed_bending(ctx, grid, &table, 1.0, 0.3, u, v, workspace, threads)
+                dist.distributed_bending(
+                    &mut LocalMultiply {
+                        ctx,
+                        grid,
+                        local_of_global: &table,
+                        u,
+                        v,
+                        workspace,
+                        nthreads: threads,
+                    },
+                    Bending {
+                        flexural: 1.0,
+                        nu: 0.3,
+                    },
+                )
             },
         );
         ok &= matches_serial(
@@ -215,16 +229,20 @@ fn distributed_actions_match_serial(ctx: &Context, grid: &Grid) -> bool {
             nthreads,
             |u, v, workspace, threads| {
                 dist.distributed_viscous(
-                    ctx,
-                    grid,
-                    &table,
+                    &mut LocalMultiply {
+                        ctx,
+                        grid,
+                        local_of_global: &table,
+                        u,
+                        v,
+                        workspace,
+                        nthreads: threads,
+                    },
                     &stage_two_eta,
-                    1.0,
-                    0.3,
-                    u,
-                    v,
-                    workspace,
-                    threads,
+                    Bending {
+                        flexural: 1.0,
+                        nu: 0.3,
+                    },
                 )
             },
         );
@@ -235,28 +253,36 @@ fn distributed_actions_match_serial(ctx: &Context, grid: &Grid) -> bool {
     let mut workspace = dist.prepare(grid, 3).unwrap();
     ok &= dist
         .distributed_bending(
-            ctx,
-            grid,
-            &table,
-            1.0,
-            0.3,
-            &mut u,
-            &mut v,
-            &mut workspace,
-            0,
+            &mut LocalMultiply {
+                ctx,
+                grid,
+                local_of_global: &table,
+                u: &mut u,
+                v: &mut v,
+                workspace: &mut workspace,
+                nthreads: 0,
+            },
+            Bending {
+                flexural: 1.0,
+                nu: 0.3,
+            },
         )
         .is_err();
     ok &= dist
         .distributed_bending(
-            ctx,
-            grid,
-            &table,
-            1.0,
-            0.3,
-            &mut u,
-            &mut v,
-            &mut workspace,
-            1,
+            &mut LocalMultiply {
+                ctx,
+                grid,
+                local_of_global: &table,
+                u: &mut u,
+                v: &mut v,
+                workspace: &mut workspace,
+                nthreads: 1,
+            },
+            Bending {
+                flexural: 1.0,
+                nu: 0.3,
+            },
         )
         .is_err();
     ctx.allreduce_sum(if ok { 0.0 } else { 1.0 }) == 0.0
@@ -332,15 +358,19 @@ fn timing_accumulates_and_takes_the_slowest_rank(ctx: &Context, grid: &Grid) -> 
     for _ in 0..2 {
         ok &= dist
             .distributed_bending(
-                ctx,
-                grid,
-                &table,
-                1.0,
-                0.3,
-                &mut u,
-                &mut v,
-                &mut workspace,
-                2,
+                &mut LocalMultiply {
+                    ctx,
+                    grid,
+                    local_of_global: &table,
+                    u: &mut u,
+                    v: &mut v,
+                    workspace: &mut workspace,
+                    nthreads: 2,
+                },
+                Bending {
+                    flexural: 1.0,
+                    nu: 0.3,
+                },
             )
             .is_ok();
     }
