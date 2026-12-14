@@ -1,18 +1,26 @@
-//! Линейное решение второго этапа на полосе.
+//! Линейное решение второго этапа на полосе и цикл по времени.
 //!
 //! [`solve_owned`] решает систему на свободных неизвестных своего ранга.
-//! Шаг Ньюмарка сюда не входит: матрицу шага и правую часть готовит вызывающий.
+//! [`jacobi`] собирает диагональ предобусловливателя.
+//! [`execute`] проводит шаги. Сам шаг Ньюмарка, энергия и текст отчёта
+//! лежат в [`crate::tmp`], пока ветки участников не слиты.
 
 use std::cell::RefCell;
 
 use crate::DistributedOperatorsAndCheckpoint::distributed_operator::{StripExchange, ranks_agree};
 use crate::DistributedOperatorsAndCheckpoint::{
-    OwnedFree, PcgWorkspace, pcg_solve as distributed_pcg_solve,
+    OwnedFree, PcgWorkspace, pcg_solve as distributed_pcg_solve, read_checkpoint, write_checkpoint,
 };
+use crate::ElementalFormsOfLoadAndSupport::bc::hinge_mask;
 use crate::ReductionAndSolution::pcg::PcgInfo;
+use crate::cli::vibrations::Config;
+use crate::data::Data;
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
-use crate::mpi::Context;
+use crate::io::load_input;
+use crate::mpi::{Context, FileMode, with_file};
+use crate::tmp::newmark::{self, SystemFactors};
+use crate::tmp::vibration::{self, Segment};
 
 /// solve_owned(ctx, grid, free, exchange, operator, prec, x, b, workspace, nthreads) -> Result<PcgInfo, ProjectError>
 ///
@@ -124,6 +132,66 @@ pub fn solve_owned(
             .apply_free(operator, grid, ctx, free, x_short, y_short)
     };
     distributed_pcg_solve(ctx, prec, &matvec, x, b, workspace, nthreads)
+}
+
+/// jacobi(ctx, grid, exchange, free, diagonal) -> Result<Vec<f64>, ProjectError>
+///
+/// Диагональ предобусловливателя на свободных номерах этого ранга.
+///
+/// # Arguments
+/// - `ctx`: среда MPI. Все ранги входят в вызов вместе.
+/// - `grid`: тензорная сетка.
+/// - `exchange`: обмен стыка.
+/// - `free`: свободные номера этого ранга.
+/// - `diagonal`: тот же локальный оператор, что у [`StripExchange::apply`].
+///   Четвёртый аргумент — перемещения элемента; диагональ от них не зависит.
+///
+/// # Description
+/// Элементные числа собираются на полосе и укорачиваются до свободных номеров.
+/// Нуль или нечисло на любом ранге отвергает диагональ.
+///
+/// # Returns
+/// - `Vec<f64>`: положительная диагональ длины `free.len()`.
+///
+/// # Example
+/// ```
+/// use plate_bending::data::Data;
+/// use plate_bending::mpi::Context;
+/// use plate_bending::solver::jacobi;
+/// use plate_bending::DistributedOperatorsAndCheckpoint::{OwnedFree, StripExchange};
+/// use plate_bending::ElementalFormsOfLoadAndSupport::bc::hinge_mask;
+///
+/// let ctx = Context::initialize().expect("MPI");
+/// if ctx.size() != 1 {
+///     return;
+/// }
+/// let data = Data::stage_one().unwrap();
+/// let grid = data.grid();
+/// let free = OwnedFree::new(grid, &ctx, &hinge_mask(grid)).unwrap();
+/// let mut exchange = StripExchange::new(&ctx, grid);
+/// let diag = jacobi(&ctx, grid, &mut exchange, &free, &|_, _, _, _| Ok([1.0; 16])).unwrap();
+/// assert_eq!(diag.len(), free.len());
+/// assert!(diag.iter().all(|value| *value > 0.0));
+/// ```
+pub fn jacobi(
+    ctx: &Context,
+    grid: &Grid,
+    exchange: &mut StripExchange<'_>,
+    free: &OwnedFree,
+    diagonal: &dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]>,
+) -> ProjectResult<Vec<f64>> {
+    let zeros = vec![0.0; free.owned_len()];
+    let mut owned = vec![0.0; free.owned_len()];
+    exchange.apply(diagonal, grid, ctx, &zeros, &mut owned)?;
+    let mut diag = vec![0.0; free.len()];
+    free.restrict_into(&owned, &mut diag)?;
+    let positive = diag.iter().all(|value| value.is_finite() && *value > 0.0);
+    if ctx.allreduce_sum(if positive { 0.0 } else { 1.0 }) != 0.0 {
+        return Err(ProjectError::Numerical(
+            "Diagonal on free degrees of freedom must be positive".into(),
+        ));
+    }
+    Ok(diag)
 }
 
 #[cfg(test)]
