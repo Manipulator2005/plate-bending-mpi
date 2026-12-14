@@ -2,11 +2,12 @@
 //!
 //! [`solve_owned`] решает систему на свободных неизвестных своего ранга.
 //! [`jacobi`] собирает диагональ предобусловливателя.
-//! [`execute`] проводит шаги. Сам шаг Ньюмарка, энергия и текст отчёта
+//! [`execute`] проводит шаги и пишет отчёт. Сам шаг Ньюмарка и энергия
 //! лежат в [`crate::tmp`], пока ветки участников не слиты.
 
 use std::cell::RefCell;
 
+use super::report::{self, Segment};
 use crate::DistributedOperatorsAndCheckpoint::distributed_operator::{StripExchange, ranks_agree};
 use crate::DistributedOperatorsAndCheckpoint::{
     OwnedFree, PcgWorkspace, pcg_solve as distributed_pcg_solve, read_checkpoint, write_checkpoint,
@@ -20,7 +21,7 @@ use crate::grid::Grid;
 use crate::io::load_input;
 use crate::mpi::{Context, FileMode, with_file};
 use crate::tmp::newmark::{self, SystemFactors};
-use crate::tmp::vibration::{self, Segment};
+use crate::tmp::vibration;
 
 /// solve_owned(ctx, grid, free, exchange, operator, prec, x, b, workspace, nthreads) -> Result<PcgInfo, ProjectError>
 ///
@@ -210,7 +211,7 @@ pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> 
     let total = step_count(config.time_end, config.tau)?;
     let free = OwnedFree::new(grid, ctx, &hinge_mask(grid))?;
     let mut exchange = StripExchange::new(ctx, grid);
-    let mut output = vibration::open_output(ctx, config.output_path.as_deref(), config.resume)?;
+    let mut output = report::open_output(ctx, config.output_path.as_deref(), config.resume)?;
 
     let n = free.owned_len();
     let mut motion = if config.resume {
@@ -294,12 +295,12 @@ pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> 
         &motion.d,
         &mut stiff,
     )?;
-    let mut center_w = vibration::center_deflection(ctx, grid, &motion.d);
+    let mut center_w = report::center_deflection(ctx, grid, &motion.d);
     if !config.resume {
-        vibration::emit(
+        report::emit(
             ctx,
             &mut output,
-            &vibration::line(
+            &report::line(
                 0,
                 0.0,
                 energy_start,
@@ -345,11 +346,11 @@ pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> 
         motion.time = motion.completed as f64 * config.tau;
         taken += 1;
         residual = info.residual;
-        center_w = vibration::center_deflection(ctx, grid, &motion.d);
-        vibration::emit(
+        center_w = report::center_deflection(ctx, grid, &motion.d);
+        report::emit(
             ctx,
             &mut output,
-            &vibration::line(
+            &report::line(
                 motion.completed,
                 motion.time,
                 vibration::mechanical_energy(
@@ -379,12 +380,10 @@ pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> 
         &motion.d,
         &mut stiff,
     )?;
-    vibration::emit(
+    report::emit(
         ctx,
         &mut output,
-        &format!(
-            "segment energy_start {energy_start} energy_end {energy_end} work {work} loss {loss}"
-        ),
+        &report::segment_line(energy_start, energy_end, work, loss),
     )?;
     if let Some(path) = &config.checkpoint {
         with_file(ctx, path, FileMode::Write, |file| {
