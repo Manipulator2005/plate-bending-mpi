@@ -243,9 +243,9 @@ pub fn bending_action(
             u.len()
         )));
     }
+    let element = bending_element(flexural, nu);
     assemble_elements(grid, nthreads, v, |i, j, dofs| {
-        let local = std::array::from_fn(|r| u[dofs[r]]);
-        element_bending_action(grid.h_xi(i)?, grid.h_yi(j)?, flexural, nu, &local)
+        element(grid, i, j, &std::array::from_fn(|r| u[dofs[r]]))
     })
 }
 
@@ -256,9 +256,50 @@ pub fn bending_diagonal(
     diag: &mut [f64],
     nthreads: usize,
 ) -> ProjectResult<()> {
-    assemble_elements(grid, nthreads, diag, |i, j, _| {
-        Ok(bending_matrix(grid.h_xi(i)?, grid.h_yi(j)?, flexural, nu)?.1)
-    })
+    let element_diagonal = bending_element_diagonal(flexural, nu);
+    assemble_elements(grid, nthreads, diag, |i, j, _| element_diagonal(grid, i, j))
+}
+
+/// bending_element(flexural, nu) -> impl Fn(&Grid, usize, usize, &\[f64; 16\]) -> Result<\[f64; 16\], ProjectError>
+///
+/// Локальный оператор `K`: сила прямоугольника `(i, j)` сетки на его шестнадцати
+/// степенях свободы. Размеры элемента берутся из сетки, `D` и `nu` запомнены.
+///
+/// # Example
+/// ```
+/// use plate_bending::BfsAndGeometry::bending::bending_element;
+/// use plate_bending::grid::Grid;
+///
+/// let grid = Grid::new(&[0.0, 1.0], &[0.0, 1.0]).unwrap();
+/// let force = bending_element(1.0, 0.3)(&grid, 0, 0, &[0.0; 16]).unwrap();
+/// assert!(force.iter().all(|value| *value == 0.0));
+/// ```
+pub fn bending_element(
+    flexural: f64,
+    nu: f64,
+) -> impl Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]> + Sync {
+    move |grid, i, j, u| element_bending_action(grid.h_xi(i)?, grid.h_yi(j)?, flexural, nu, u)
+}
+
+/// bending_element_diagonal(flexural, nu) -> impl Fn(&Grid, usize, usize) -> Result<\[f64; 16\], ProjectError>
+///
+/// Диагональ матрицы `K` прямоугольника `(i, j)` сетки. Диагональ собранной
+/// матрицы — сумма этих диагоналей по прямоугольникам, касающимся узла.
+///
+/// # Example
+/// ```
+/// use plate_bending::BfsAndGeometry::bending::bending_element_diagonal;
+/// use plate_bending::grid::Grid;
+///
+/// let grid = Grid::new(&[0.0, 1.0], &[0.0, 1.0]).unwrap();
+/// let diagonal = bending_element_diagonal(1.0, 0.3)(&grid, 0, 0).unwrap();
+/// assert!(diagonal.iter().all(|value| *value > 0.0));
+/// ```
+pub fn bending_element_diagonal(
+    flexural: f64,
+    nu: f64,
+) -> impl Fn(&Grid, usize, usize) -> ProjectResult<[f64; 16]> + Sync {
+    move |grid, i, j| Ok(bending_matrix(grid.h_xi(i)?, grid.h_yi(j)?, flexural, nu)?.1)
 }
 
 #[cfg(test)]
@@ -419,5 +460,24 @@ mod tests {
         assert!(bending_action(&grid, 1.0, 0.3, &u, &mut v[1..], 2).is_err());
         assert!(bending_action(&grid, -1.0, 0.3, &u, &mut v, 2).is_err());
         assert!(bending_action(&grid, 1.0, 0.3, &u, &mut v, 0).is_err());
+    }
+
+    #[test]
+    fn local_operators_read_the_rectangle_from_the_grid() {
+        let grid = stage_one();
+        let u: [f64; 16] = std::array::from_fn(|r| ((r * 7 + 3) % 11) as f64 - 5.0);
+        let element = bending_element(1.0, 0.3);
+        let element_diagonal = bending_element_diagonal(1.0, 0.3);
+        for j in 0..grid.n_y() {
+            for i in 0..grid.n_x() {
+                let (hx, hy) = (grid.h_xi(i).unwrap(), grid.h_yi(j).unwrap());
+                let want = element_bending_action(hx, hy, 1.0, 0.3, &u).unwrap();
+                assert_eq!(element(&grid, i, j, &u).unwrap(), want);
+                let want = bending_matrix(hx, hy, 1.0, 0.3).unwrap().1;
+                assert_eq!(element_diagonal(&grid, i, j).unwrap(), want);
+            }
+        }
+        assert!(element(&grid, grid.n_x(), 0, &u).is_err());
+        assert!(element_diagonal(&grid, 0, grid.n_y()).is_err());
     }
 }
