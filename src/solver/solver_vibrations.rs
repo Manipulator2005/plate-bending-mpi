@@ -14,7 +14,7 @@ use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
 use crate::mpi::Context;
 
-/// solve_owned(ctx, grid, free, operator, prec, x, b, workspace, nthreads) -> Result<PcgInfo, ProjectError>
+/// solve_owned(ctx, grid, free, exchange, operator, prec, x, b, workspace, nthreads) -> Result<PcgInfo, ProjectError>
 ///
 /// Решить систему второго этапа на свободных неизвестных полосы.
 ///
@@ -22,6 +22,7 @@ use crate::mpi::Context;
 /// - `ctx`: среда MPI. Все ранги входят в вызов вместе.
 /// - `grid`: тензорная сетка.
 /// - `free`: свободные номера этого ранга.
+/// - `exchange`: обмен стыка и его буферы. Создаётся один раз на расчёт.
 /// - `operator`: сила элемента по шестнадцати перемещениям. Это матрица шага,
 ///   например `M + τ/2 C + τ²/4 K`.
 /// - `prec`: предобусловливатель на свободном куске этого ранга.
@@ -48,7 +49,7 @@ use crate::mpi::Context;
 /// # Example
 /// ```
 /// use plate_bending::BfsAndGeometry::bending::element_bending_action;
-/// use plate_bending::DistributedOperatorsAndCheckpoint::{OwnedFree, PcgWorkspace};
+/// use plate_bending::DistributedOperatorsAndCheckpoint::{OwnedFree, PcgWorkspace, StripExchange};
 /// use plate_bending::ElementalFormsOfLoadAndSupport::bc::hinge_mask;
 /// use plate_bending::data::Data;
 /// use plate_bending::mpi::Context;
@@ -58,6 +59,7 @@ use crate::mpi::Context;
 /// let data = Data::stage_one().unwrap();
 /// let grid = data.grid();
 /// let free = OwnedFree::new(grid, &ctx, &hinge_mask(grid)).unwrap();
+/// let mut exchange = StripExchange::new(&ctx, grid);
 /// let (d, nu) = (data.flexural(), data.nu());
 /// let mut x = vec![0.0; free.len()];
 /// let b = vec![0.0; free.len()];
@@ -66,6 +68,7 @@ use crate::mpi::Context;
 ///     &ctx,
 ///     grid,
 ///     &free,
+///     &mut exchange,
 ///     &|grid, i, j, u| element_bending_action(grid.h_xi(i)?, grid.h_yi(j)?, d, nu, u),
 ///     &|residual, z| {
 ///         z.clone_from_slice(residual);
@@ -84,6 +87,7 @@ pub fn solve_owned(
     ctx: &Context,
     grid: &Grid,
     free: &OwnedFree,
+    exchange: &mut StripExchange<'_>,
     operator: &dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]>,
     prec: &dyn Fn(&[f64], &mut [f64]) -> ProjectResult<()>,
     x: &mut [f64],
@@ -112,19 +116,12 @@ pub fn solve_owned(
         ));
     }
 
-    let exchange = RefCell::new(StripExchange::new(ctx, grid));
-    let owned_u = RefCell::new(vec![0.0; free.owned_len()]);
-    let owned_v = RefCell::new(vec![0.0; free.owned_len()]);
+    // PCG требует `Fn`, а обмен меняет свои буферы.
+    let exchange = RefCell::new(exchange);
     let matvec = |x_short: &[f64], y_short: &mut [f64]| {
-        free.expand_into(x_short, &mut owned_u.borrow_mut())?;
-        {
-            let u = owned_u.borrow();
-            let mut v = owned_v.borrow_mut();
-            exchange
-                .borrow_mut()
-                .apply(operator, grid, ctx, &u, &mut v)?;
-        }
-        free.restrict_into(&owned_v.borrow(), y_short)
+        exchange
+            .borrow_mut()
+            .apply_free(operator, grid, ctx, free, x_short, y_short)
     };
     distributed_pcg_solve(ctx, prec, &matvec, x, b, workspace, nthreads)
 }
@@ -133,7 +130,7 @@ pub fn solve_owned(
 mod tests {
     use super::solve_owned;
     use crate::BfsAndGeometry::bending::element_bending_action;
-    use crate::DistributedOperatorsAndCheckpoint::{OwnedFree, PcgWorkspace};
+    use crate::DistributedOperatorsAndCheckpoint::{OwnedFree, PcgWorkspace, StripExchange};
     use crate::ElementalFormsOfLoadAndSupport::bc::hinge_mask;
     use crate::ElementalFormsOfLoadAndSupport::free::{free_diagonal, reduced_rhs};
     use crate::ElementalFormsOfLoadAndSupport::load::assemble_load;
@@ -210,10 +207,12 @@ mod tests {
 
         let mut x = vec![0.0; free.len()];
         let mut workspace = PcgWorkspace::new(free.len());
+        let mut exchange = StripExchange::new(&ctx, grid);
         let info = solve_owned(
             &ctx,
             grid,
             &free,
+            &mut exchange,
             &operator,
             &prec,
             &mut x,
@@ -245,6 +244,7 @@ mod tests {
                 &ctx,
                 grid,
                 &free,
+                &mut exchange,
                 &operator,
                 &prec,
                 &mut [],
