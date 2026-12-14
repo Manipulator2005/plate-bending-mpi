@@ -1,10 +1,12 @@
-//! Полосы столбцов элементов и односторонний обмен стыкового столбца `u`.
+//! Полосы столбцов элементов и односторонний обмен стыковых столбцов.
 
 use crate::grid::Grid;
 use crate::mpi::{Context, PersistentRecv, PersistentSend};
 
 /// Тег обмена значений `u` на вертикальном стыке полос.
-pub const TAG_U_COLUMN: i32 = 1;
+const TAG_U_COLUMN: i32 = 1;
+/// Тег обмена частичных сил (или вкладов диагонали) на том же стыке.
+const TAG_F_COLUMN: i32 = 2;
 
 /// Разделить столбцы элементов между рангами.
 ///
@@ -25,21 +27,18 @@ pub(super) fn split_grid(rank: usize, size: usize, grid: &Grid) -> (usize, usize
 }
 
 /// Есть чужой столбец слева: своя полоса не пуста и не начинается с нуля.
-fn needs_left_column(rank: usize, size: usize, grid: &Grid) -> bool {
+pub(super) fn needs_left_column(rank: usize, size: usize, grid: &Grid) -> bool {
     let (start, width) = split_grid(rank, size, grid);
     width > 0 && start > 0
 }
 
 /// Есть сосед справа, которому нужен наш правый столбец.
-fn needs_right_column(rank: usize, size: usize, grid: &Grid) -> bool {
+pub(super) fn needs_right_column(rank: usize, size: usize, grid: &Grid) -> bool {
     let (start, width) = split_grid(rank, size, grid);
     width > 0 && start + width < grid.n_x()
 }
 
 /// Подготовить приём левого стыкового столбца `u` от ранга `rank - 1`.
-///
-/// Только `MPI_Recv_init`: ранг ничего не отправляет налево. У ранга без
-/// левого стыка — `None` (ранг 0 и пустые хвосты).
 pub fn prepare_receive_left_column<'a>(
     ctx: &'a Context,
     grid: &Grid,
@@ -58,9 +57,6 @@ pub fn prepare_receive_left_column<'a>(
 }
 
 /// Подготовить отправку правого стыкового столбца рангу `rank + 1`.
-///
-/// Только `MPI_Send_init`. Парная сторона к [`prepare_receive_left_column`]:
-/// тот же тег и длина. У последнего ранга с элементами — `None`.
 pub fn prepare_send_right_column<'a>(ctx: &'a Context, grid: &Grid) -> Option<PersistentSend<'a>> {
     let rank = ctx.rank() as usize;
     let size = ctx.size() as usize;
@@ -75,14 +71,64 @@ pub fn prepare_send_right_column<'a>(ctx: &'a Context, grid: &Grid) -> Option<Pe
     ))
 }
 
-/// Принять левый стыковой столбец. До возврата `Wait` завершён.
-pub fn receive_left_column(recv: &mut PersistentRecv<'_>, left_column: &mut [f64]) {
-    recv.recv(left_column);
+/// Подготовить отправку частичных сил левому соседу.
+pub fn prepare_send_left_force<'a>(ctx: &'a Context, grid: &Grid) -> Option<PersistentSend<'a>> {
+    let rank = ctx.rank() as usize;
+    let size = ctx.size() as usize;
+    if !needs_left_column(rank, size, grid) {
+        return None;
+    }
+    Some(PersistentSend::new(
+        ctx,
+        ctx.rank() - 1,
+        TAG_F_COLUMN,
+        grid.column_dofs(),
+    ))
 }
 
-/// Отправить правый стыковой столбец соседу справа. До возврата `Wait` завершён.
-pub fn send_right_column(send: &mut PersistentSend<'_>, right_column: &[f64]) {
-    send.send(right_column);
+/// Подготовить приём частичных сил от правого соседа.
+pub fn prepare_recv_right_force<'a>(ctx: &'a Context, grid: &Grid) -> Option<PersistentRecv<'a>> {
+    let rank = ctx.rank() as usize;
+    let size = ctx.size() as usize;
+    if !needs_right_column(rank, size, grid) {
+        return None;
+    }
+    Some(PersistentRecv::new(
+        ctx,
+        ctx.rank() + 1,
+        TAG_F_COLUMN,
+        grid.column_dofs(),
+    ))
+}
+
+/// Скопировать локальный узловой столбец из упакованного куска.
+pub(super) fn copy_owned_column(
+    field: &[f64],
+    n_columns: usize,
+    lines: usize,
+    local_column: usize,
+    out: &mut [f64],
+) {
+    for j in 0..lines {
+        for component in 0..4 {
+            out[4 * j + component] = field[4 * (local_column + n_columns * j) + component];
+        }
+    }
+}
+
+/// Прибавить столбец к локальному узловому столбцу упакованного куска.
+pub(super) fn add_owned_column(
+    field: &mut [f64],
+    n_columns: usize,
+    lines: usize,
+    local_column: usize,
+    column: &[f64],
+) {
+    for j in 0..lines {
+        for component in 0..4 {
+            field[4 * (local_column + n_columns * j) + component] += column[4 * j + component];
+        }
+    }
 }
 
 #[cfg(test)]
