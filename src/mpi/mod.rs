@@ -11,6 +11,6 @@ mod layout;
 mod persistent;
 
 pub use context::{Context, Unavailable};
-pub use file::{FileMode, FileSession};
+pub use file::{FileMode, FileSession, with_file};
 pub use layout::component_offset;
 pub use persistent::{PersistentRecv, PersistentSend};
