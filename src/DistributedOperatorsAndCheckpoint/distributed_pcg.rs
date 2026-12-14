@@ -56,6 +56,17 @@ fn global_norm(ctx: &Context, a: &[f64], nthreads: usize) -> ProjectResult<f64> 
     Ok(global_dot(ctx, a, a, nthreads)?.sqrt())
 }
 
+/// `y ← y + a x` на куске ранга.
+///
+/// Ранг без неизвестных пропускает вызов: `axpy` не принимает пустой срез.
+/// В суммах по процессам такой ранг участвует нулём.
+fn local_axpy(x: &[f64], y: &mut [f64], a: f64, nthreads: usize) -> ProjectResult<()> {
+    if x.is_empty() && y.is_empty() {
+        return Ok(());
+    }
+    axpy(x, y, a, nthreads)
+}
+
 /// `p ← z + β p` на куске ранга.
 fn combine_direction(z: &[f64], p: &mut [f64], beta: f64) {
     for (pi, &zi) in p.iter_mut().zip(z.iter()) {
@@ -183,8 +194,8 @@ pub fn pcg_solve(
         }
 
         // локально: x ← x + α p, r ← r − α Ap
-        axpy(p, x, alpha, nthreads)?;
-        axpy(ap, residual, -alpha, nthreads)?;
+        local_axpy(p, x, alpha, nthreads)?;
+        local_axpy(ap, residual, -alpha, nthreads)?;
         prec(residual, z)?;
 
         let beta = global_dot(ctx, residual, z, nthreads)? / denom_for_beta;
@@ -201,4 +212,19 @@ pub fn pcg_solve(
         iterations: iter_num,
         residual: r_norm,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::local_axpy;
+
+    #[test]
+    fn rank_without_unknowns_skips_the_update() {
+        local_axpy(&[], &mut [], 2.0, 3).unwrap();
+
+        let mut y = [1.0, 2.0, 3.0];
+        local_axpy(&[1.0, 1.0, 1.0], &mut y, 2.0, 2).unwrap();
+        assert_eq!(y, [3.0, 4.0, 5.0]);
+        assert!(local_axpy(&[1.0], &mut y, 2.0, 1).is_err());
+    }
 }
