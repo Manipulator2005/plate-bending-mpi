@@ -235,10 +235,58 @@ pub fn viscous_action(
             u.len()
         )));
     }
+    let element = viscous_element(eta, flexural, nu);
     assemble_elements(grid, nthreads, v, |i, j, dofs| {
-        let local = std::array::from_fn(|r| u[dofs[r]]);
-        element_viscous_action(Rectangle::from_grid(grid, i, j)?, eta, flexural, nu, &local)
+        element(grid, i, j, &std::array::from_fn(|r| u[dofs[r]]))
     })
+}
+
+/// viscous_element(eta, flexural, nu) -> impl Fn(&Grid, usize, usize, &\[f64; 16\]) -> Result<\[f64; 16\], ProjectError>
+///
+/// Локальный оператор `C_b`: вязкая сила прямоугольника `(i, j)` сетки на его
+/// шестнадцати степенях свободы. Прямоугольник берётся из сетки, `eta`, `D` и `nu` запомнены.
+///
+/// # Example
+/// ```
+/// use plate_bending::BfsAndGeometry::viscous::viscous_element;
+/// use plate_bending::grid::Grid;
+///
+/// let grid = Grid::new(&[0.0, 1.0], &[0.0, 1.0]).unwrap();
+/// let eta = |x: f64, _y: f64| 0.02 * (1.0 + x);
+/// let force = viscous_element(&eta, 1.0, 0.3)(&grid, 0, 0, &[0.0; 16]).unwrap();
+/// assert!(force.iter().all(|value| *value == 0.0));
+/// ```
+pub fn viscous_element<'a>(
+    eta: &'a (impl Fn(f64, f64) -> f64 + Sync),
+    flexural: f64,
+    nu: f64,
+) -> impl Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]> + Sync + 'a {
+    move |grid, i, j, u| {
+        element_viscous_action(Rectangle::from_grid(grid, i, j)?, eta, flexural, nu, u)
+    }
+}
+
+/// viscous_element_diagonal(eta, flexural, nu) -> impl Fn(&Grid, usize, usize) -> Result<\[f64; 16\], ProjectError>
+///
+/// Диагональ матрицы `C_b` прямоугольника `(i, j)` сетки. При `η = 0`
+/// в прямоугольнике диагональ нулевая, обращать её отдельно от `M` и `K` нельзя.
+///
+/// # Example
+/// ```
+/// use plate_bending::BfsAndGeometry::viscous::viscous_element_diagonal;
+/// use plate_bending::grid::Grid;
+///
+/// let grid = Grid::new(&[0.0, 1.0], &[0.0, 1.0]).unwrap();
+/// let eta = |x: f64, _y: f64| 0.02 * (1.0 + x);
+/// let diagonal = viscous_element_diagonal(&eta, 1.0, 0.3)(&grid, 0, 0).unwrap();
+/// assert!(diagonal.iter().all(|value| *value > 0.0));
+/// ```
+pub fn viscous_element_diagonal<'a>(
+    eta: &'a (impl Fn(f64, f64) -> f64 + Sync),
+    flexural: f64,
+    nu: f64,
+) -> impl Fn(&Grid, usize, usize) -> ProjectResult<[f64; 16]> + Sync + 'a {
+    move |grid, i, j| Ok(viscous_matrix(Rectangle::from_grid(grid, i, j)?, eta, flexural, nu)?.1)
 }
 
 #[cfg(test)]
@@ -463,5 +511,27 @@ mod tests {
         assert!(v.iter().all(|value| *value == 0.0));
         assert!(viscous_action(&grid, &|_, _| -1e-3, 1.0, 0.3, &u, &mut v, 2).is_err());
         assert!(viscous_action(&grid, &|_, _| f64::NAN, 1.0, 0.3, &u, &mut v, 2).is_err());
+    }
+
+    #[test]
+    fn local_operators_read_the_rectangle_from_the_grid() {
+        let grid = stage_one();
+        let u: [f64; 16] = std::array::from_fn(|r| ((r * 7 + 3) % 11) as f64 - 5.0);
+        let element = viscous_element(&stage_two_eta, 1.0, 0.3);
+        let element_diagonal = viscous_element_diagonal(&stage_two_eta, 1.0, 0.3);
+        for j in 0..grid.n_y() {
+            for i in 0..grid.n_x() {
+                let rectangle = Rectangle::from_grid(&grid, i, j).unwrap();
+                let want = element_viscous_action(rectangle, &stage_two_eta, 1.0, 0.3, &u).unwrap();
+                assert_eq!(element(&grid, i, j, &u).unwrap(), want);
+                let want = viscous_matrix(rectangle, &stage_two_eta, 1.0, 0.3)
+                    .unwrap()
+                    .1;
+                assert_eq!(element_diagonal(&grid, i, j).unwrap(), want);
+            }
+        }
+        assert!(element(&grid, grid.n_x(), 0, &u).is_err());
+        let zero = viscous_element_diagonal(&|_, _| 0.0, 1.0, 0.3);
+        assert!(zero(&grid, 0, 0).unwrap().iter().all(|value| *value == 0.0));
     }
 }
