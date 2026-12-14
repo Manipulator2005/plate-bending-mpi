@@ -8,6 +8,7 @@
 //! - [`BfsAndGeometry`] — базис Богонера–Фокса–Шмита и изгибная жёсткость;
 //! - [`ElementalFormsOfLoadAndSupport`] — нагрузка, подушка, шарнир и сборка;
 //! - [`ReductionAndSolution`] — метод сопряжённых градиентов и моменты;
+//! - [`DistributedOperatorsAndCheckpoint`] — полосы MPI, операторы и точка;
 //! - [`solver`] — одно статическое решение;
 //! - [`io`] — чтение постановки и запись результата;
 //! - [`cli`] — аргументы командной строки;
@@ -19,6 +20,8 @@ pub mod BfsAndGeometry;
 pub mod ElementalFormsOfLoadAndSupport;
 #[allow(non_snake_case)]
 pub mod ReductionAndSolution;
+#[allow(non_snake_case)]
+pub mod DistributedOperatorsAndCheckpoint;
 pub mod cli;
 pub mod data;
 pub mod errors;
