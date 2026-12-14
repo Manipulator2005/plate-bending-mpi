@@ -11,7 +11,7 @@ use super::distributed::{
 };
 
 /// Узловые столбцы ранга. Стык `start` принадлежит левому рангу.
-fn owned_node_columns(start: usize, width: usize) -> Range<usize> {
+pub(super) fn owned_node_columns(start: usize, width: usize) -> Range<usize> {
     match (start, width) {
         (_, 0) => start..start,
         (0, width) => 0..width + 1,
@@ -49,7 +49,15 @@ fn mpi_operator(
     // если ранг не нулевой, то есть левый сосед, и у него есть столбец, который нам нужен
     let interface = (width > 0 && start > 0).then_some(start..start + 1);
     // проверка размеров векторов
-    check_lengths(grid, &columns, interface.as_ref(), u, left_column, v, force_left)?;
+    check_lengths(
+        grid,
+        &columns,
+        interface.as_ref(),
+        u,
+        left_column,
+        v,
+        force_left,
+    )?;
 
     // обнулим v и force_left, чтобы аккумулировать силы
     v.fill(0.0);

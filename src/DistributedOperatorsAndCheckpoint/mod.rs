@@ -7,12 +7,18 @@
 //! - [`distributed`] — полосы элементов и обмен стыковым столбцом;
 //! - [`distributed_operator`] — действие оператора на узлах ранга
 //!   и возврат сил на стык;
+//! - [`owned_free`] — свободные неизвестные шарнира на полосе;
+//! - [`distributed_pcg`] — PCG на своих неизвестных со суммой скаляров по MPI;
 
 pub mod distributed;
 pub mod distributed_operator;
+pub mod distributed_pcg;
+pub mod owned_free;
 
 pub use distributed::{
-    prepare_recv_right_force, prepare_receive_left_column, prepare_send_left_force,
+    prepare_receive_left_column, prepare_recv_right_force, prepare_send_left_force,
     prepare_send_right_column,
 };
 pub use distributed_operator::apply_mpi_operator;
+pub use distributed_pcg::{PcgWorkspace, pcg_solve};
+pub use owned_free::OwnedFree;
