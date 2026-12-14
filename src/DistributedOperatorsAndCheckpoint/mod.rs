@@ -5,12 +5,14 @@
 //! неизвестных и пишет полную контрольную точку через MPI-IO.
 //!
 //! - [`distributed`] — полосы элементов и обмен стыковым столбцом;
-//! - [`distributed_operator`] — действие оператора на узлах ранга;
+//! - [`distributed_operator`] — действие оператора на узлах ранга
+//!   и возврат сил на стык;
 
 pub mod distributed;
 pub mod distributed_operator;
 
 pub use distributed::{
-    prepare_receive_left_column, prepare_send_right_column, receive_left_column, send_right_column,
+    prepare_recv_right_force, prepare_receive_left_column, prepare_send_left_force,
+    prepare_send_right_column,
 };
-pub use distributed_operator::mpi_operator;
+pub use distributed_operator::apply_mpi_operator;
