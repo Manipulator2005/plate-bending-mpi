@@ -7,8 +7,55 @@ use crate::grid::Grid;
 use crate::mpi::{Context, PersistentRecv, PersistentSend};
 
 use super::distributed::{
-    add_owned_column, copy_owned_column, needs_left_column, needs_right_column, split_grid,
+    add_owned_column, copy_owned_column, needs_left_column, needs_right_column,
+    prepare_receive_left_column, prepare_recv_right_force, prepare_send_left_force,
+    prepare_send_right_column, split_grid,
 };
+
+/// Четыре постоянных обмена стыка одной полосы.
+pub(crate) struct StripExchange<'a> {
+    from_left: Option<PersistentRecv<'a>>,
+    to_right: Option<PersistentSend<'a>>,
+    force_to_left: Option<PersistentSend<'a>>,
+    force_from_right: Option<PersistentRecv<'a>>,
+}
+
+impl<'a> StripExchange<'a> {
+    pub(crate) fn new(ctx: &'a Context, grid: &Grid) -> Self {
+        Self {
+            from_left: prepare_receive_left_column(ctx, grid),
+            to_right: prepare_send_right_column(ctx, grid),
+            force_to_left: prepare_send_left_force(ctx, grid),
+            force_from_right: prepare_recv_right_force(ctx, grid),
+        }
+    }
+
+    pub(crate) fn apply(
+        &mut self,
+        operator: &dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]>,
+        grid: &Grid,
+        ctx: &Context,
+        u: &[f64],
+        v: &mut [f64],
+    ) -> ProjectResult<()> {
+        apply_mpi_operator(
+            operator,
+            grid,
+            ctx,
+            self.from_left.as_mut(),
+            self.to_right.as_mut(),
+            self.force_to_left.as_mut(),
+            self.force_from_right.as_mut(),
+            u,
+            v,
+        )
+    }
+}
+
+/// Все ранги принимают одно и то же решение до первого обмена.
+pub(crate) fn ranks_agree(ctx: &Context, ok: bool) -> bool {
+    ctx.allreduce_sum(if ok { 0.0 } else { 1.0 }) == 0.0
+}
 
 /// Узловые столбцы ранга. Стык `start` принадлежит левому рангу.
 pub(super) fn owned_node_columns(start: usize, width: usize) -> Range<usize> {
