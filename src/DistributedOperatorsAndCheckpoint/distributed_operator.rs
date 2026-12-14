@@ -11,26 +11,59 @@ use super::distributed::{
     prepare_receive_left_column, prepare_recv_right_force, prepare_send_left_force,
     prepare_send_right_column, split_grid,
 };
+use super::owned_free::OwnedFree;
 
-/// Четыре постоянных обмена стыка одной полосы.
-pub(crate) struct StripExchange<'a> {
+/// Четыре постоянных обмена стыка одной полосы и их буферы.
+///
+/// Создаётся один раз на расчёт: умножения на операторе память не выделяют.
+pub struct StripExchange<'a> {
     from_left: Option<PersistentRecv<'a>>,
     to_right: Option<PersistentSend<'a>>,
     force_to_left: Option<PersistentSend<'a>>,
     force_from_right: Option<PersistentRecv<'a>>,
+    /// Буферы стыка: левый столбец `u`, правый столбец и силы для левого соседа.
+    columns: ColumnBuffers,
+    /// Два куска полосы для умножения на коротких векторах.
+    owned_u: Vec<f64>,
+    owned_v: Vec<f64>,
+}
+
+/// Буферы стыковых столбцов. Пустые, если с этой стороны соседа нет.
+struct ColumnBuffers {
+    left_u: Vec<f64>,
+    right: Vec<f64>,
+    force_left: Vec<f64>,
+}
+
+impl ColumnBuffers {
+    fn new(ctx: &Context, grid: &Grid) -> Self {
+        let (rank, size) = (ctx.rank() as usize, ctx.size() as usize);
+        let side = |needed: bool| vec![0.0; if needed { grid.column_dofs() } else { 0 }];
+        Self {
+            left_u: side(needs_left_column(rank, size, grid)),
+            right: side(needs_right_column(rank, size, grid)),
+            force_left: side(needs_left_column(rank, size, grid)),
+        }
+    }
 }
 
 impl<'a> StripExchange<'a> {
-    pub(crate) fn new(ctx: &'a Context, grid: &Grid) -> Self {
+    pub fn new(ctx: &'a Context, grid: &Grid) -> Self {
+        let (start, width) = split_grid(ctx.rank() as usize, ctx.size() as usize, grid);
+        let owned_len = owned_node_columns(start, width).len() * grid.column_dofs();
         Self {
             from_left: prepare_receive_left_column(ctx, grid),
             to_right: prepare_send_right_column(ctx, grid),
             force_to_left: prepare_send_left_force(ctx, grid),
             force_from_right: prepare_recv_right_force(ctx, grid),
+            columns: ColumnBuffers::new(ctx, grid),
+            owned_u: vec![0.0; owned_len],
+            owned_v: vec![0.0; owned_len],
         }
     }
 
-    pub(crate) fn apply(
+    /// Умножить оператор на кусок полосы `u` и записать результат в `v`.
+    pub fn apply(
         &mut self,
         operator: &dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]>,
         grid: &Grid,
@@ -38,7 +71,7 @@ impl<'a> StripExchange<'a> {
         u: &[f64],
         v: &mut [f64],
     ) -> ProjectResult<()> {
-        apply_mpi_operator(
+        exchange_and_apply(
             operator,
             grid,
             ctx,
@@ -46,10 +79,46 @@ impl<'a> StripExchange<'a> {
             self.to_right.as_mut(),
             self.force_to_left.as_mut(),
             self.force_from_right.as_mut(),
+            &mut self.columns,
             u,
             v,
         )
     }
+
+    /// Умножить оператор на короткий вектор свободных неизвестных ранга.
+    ///
+    /// Закреплённые номера при раскладке обнуляются. Результат собирается
+    /// обратно в короткий вектор той же длины.
+    pub fn apply_free(
+        &mut self,
+        operator: &dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]>,
+        grid: &Grid,
+        ctx: &Context,
+        free: &OwnedFree,
+        x_short: &[f64],
+        y_short: &mut [f64],
+    ) -> ProjectResult<()> {
+        free.expand_into(x_short, &mut self.owned_u)?;
+        exchange_and_apply(
+            operator,
+            grid,
+            ctx,
+            self.from_left.as_mut(),
+            self.to_right.as_mut(),
+            self.force_to_left.as_mut(),
+            self.force_from_right.as_mut(),
+            &mut self.columns,
+            &self.owned_u,
+            &mut self.owned_v,
+        )?;
+        free.restrict_into(&self.owned_v, y_short)
+    }
+}
+
+/// Индекс глобального номера в куске полосы этого ранга. `None` для чужого узла.
+pub fn owned_local_dof(grid: &Grid, ctx: &Context, global: usize) -> Option<usize> {
+    let (start, width) = split_grid(ctx.rank() as usize, ctx.size() as usize, grid);
+    local_dof(grid, &owned_node_columns(start, width), global)
 }
 
 /// Все ранги принимают одно и то же решение до первого обмена.
@@ -145,6 +214,34 @@ pub fn apply_mpi_operator(
     u: &[f64],
     v: &mut [f64],
 ) -> ProjectResult<()> {
+    exchange_and_apply(
+        operator,
+        grid,
+        ctx,
+        from_left,
+        to_right,
+        force_to_left,
+        force_from_right,
+        &mut ColumnBuffers::new(ctx, grid),
+        u,
+        v,
+    )
+}
+
+/// Тело [`apply_mpi_operator`] на готовых буферах стыка.
+#[allow(clippy::too_many_arguments)]
+fn exchange_and_apply(
+    operator: &dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]>,
+    grid: &Grid,
+    ctx: &Context,
+    from_left: Option<&mut PersistentRecv<'_>>,
+    to_right: Option<&mut PersistentSend<'_>>,
+    force_to_left: Option<&mut PersistentSend<'_>>,
+    force_from_right: Option<&mut PersistentRecv<'_>>,
+    buffers: &mut ColumnBuffers,
+    u: &[f64],
+    v: &mut [f64],
+) -> ProjectResult<()> {
     let rank = ctx.rank() as usize;
     let size = ctx.size() as usize;
     let (start, width) = split_grid(rank, size, grid);
@@ -161,31 +258,32 @@ pub fn apply_mpi_operator(
         ));
     }
 
-    let column_dofs = grid.column_dofs();
     let lines = grid.y_lines().len();
     let interface = (width > 0 && start > 0).then_some(start..start + 1);
-    let mut left_u = vec![0.0; if need_left { column_dofs } else { 0 }];
-    let mut right = vec![0.0; if need_right { column_dofs } else { 0 }];
-    check_lengths(grid, &columns, interface.as_ref(), u, &left_u, v, &left_u)?;
+    let ColumnBuffers {
+        left_u,
+        right,
+        force_left,
+    } = buffers;
+    check_lengths(grid, &columns, interface.as_ref(), u, left_u, v, force_left)?;
 
     if let Some(recv) = from_left {
-        recv.recv(&mut left_u);
+        recv.recv(left_u);
     }
     if let Some(send) = to_right {
-        copy_owned_column(u, columns.len(), lines, columns.len() - 1, &mut right);
-        send.send(&right);
+        copy_owned_column(u, columns.len(), lines, columns.len() - 1, right);
+        send.send(right);
     }
 
-    let mut force_left = vec![0.0; if need_left { column_dofs } else { 0 }];
-    mpi_operator(operator, grid, ctx, u, &left_u, v, &mut force_left)?;
+    mpi_operator(operator, grid, ctx, u, left_u, v, force_left)?;
 
     // Сначала отдача сил налево, потом приём справа.
     if let Some(send) = force_to_left {
-        send.send(&force_left);
+        send.send(force_left);
     }
     if let Some(recv) = force_from_right {
-        recv.recv(&mut right);
-        add_owned_column(v, columns.len(), lines, columns.len() - 1, &right);
+        recv.recv(right);
+        add_owned_column(v, columns.len(), lines, columns.len() - 1, right);
     }
     Ok(())
 }
