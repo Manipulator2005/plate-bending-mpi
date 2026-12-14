@@ -194,6 +194,272 @@ pub fn jacobi(
     Ok(diag)
 }
 
+struct Motion {
+    d: Vec<f64>,
+    v: Vec<f64>,
+    a: Vec<f64>,
+    completed: u64,
+    time: f64,
+}
+
+/// Продвинуть колебания. Снаружи этот вход закрыт: его выбирает [`crate::run`].
+pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> {
+    let input = load_input(&config.input_path)?;
+    let data = vibration::with_viscosity(&input.data)?;
+    let grid = data.grid();
+    let total = step_count(config.time_end, config.tau)?;
+    let free = OwnedFree::new(grid, ctx, &hinge_mask(grid))?;
+    let mut exchange = StripExchange::new(ctx, grid);
+    let mut output = vibration::open_output(ctx, config.output_path.as_deref(), config.resume)?;
+
+    let n = free.owned_len();
+    let mut motion = if config.resume {
+        read_motion(ctx, config, &data, n)?
+    } else {
+        Motion {
+            d: vec![0.0; n],
+            v: vec![0.0; n],
+            a: vec![0.0; n],
+            completed: 0,
+            time: 0.0,
+        }
+    };
+    if motion.completed > total {
+        return Err(ProjectError::InvalidArgs(
+            "контрольная точка дальше запрошенного времени".into(),
+        ));
+    }
+
+    let mass = SystemFactors {
+        mass: 1.0,
+        damping: 0.0,
+        stiffness: 0.0,
+    };
+    let step = newmark::system_factors(config.tau)?;
+    let mass_diag = jacobi(ctx, grid, &mut exchange, &free, &|grid, i, j, _| {
+        newmark::diagonal_of(&data, mass, grid, i, j)
+    })?;
+    let step_diag = jacobi(ctx, grid, &mut exchange, &free, &|grid, i, j, _| {
+        newmark::diagonal_of(&data, step, grid, i, j)
+    })?;
+    let mut workspace = PcgWorkspace::new(free.len());
+    let mut short_x = vec![0.0; free.len()];
+    let mut short_b = vec![0.0; free.len()];
+    let mut zeros = vec![0.0; n];
+    let mut load_now = vec![0.0; n];
+    let mut load_next = vec![0.0; n];
+    let mut stiff = vec![0.0; n];
+    let mut damp = vec![0.0; n];
+    let mut previous_v = vec![0.0; n];
+
+    let mut residual = 0.0;
+    let mut iterations = 0usize;
+    if !config.resume {
+        newmark::load_into(
+            ctx,
+            grid,
+            &mut exchange,
+            &data,
+            data.q(),
+            &mut zeros,
+            &mut load_now,
+        )?;
+        free.restrict_into(&load_now, &mut short_b)?;
+        let info = newmark::solve_linear(
+            ctx,
+            grid,
+            &free,
+            &mut exchange,
+            &data,
+            mass,
+            &mass_diag,
+            &mut short_x,
+            &short_b,
+            &mut workspace,
+            config.threads,
+        )?;
+        free.expand_into(&short_x, &mut motion.a)?;
+        residual = info.residual;
+        iterations = info.iterations;
+    }
+
+    let mut work = 0.0;
+    let mut loss = 0.0;
+    let energy_start = vibration::mechanical_energy(
+        ctx,
+        grid,
+        &mut exchange,
+        &data,
+        &motion.v,
+        &motion.d,
+        &mut stiff,
+    )?;
+    let mut center_w = vibration::center_deflection(ctx, grid, &motion.d);
+    if !config.resume {
+        vibration::emit(
+            ctx,
+            &mut output,
+            &vibration::line(
+                0,
+                0.0,
+                energy_start,
+                0.0,
+                0.0,
+                center_w,
+                residual,
+                iterations,
+            ),
+        )?;
+    }
+
+    let mut taken = 0u64;
+    while motion.completed < total && config.steps.is_none_or(|limit| taken < limit) {
+        let info = newmark::step(
+            ctx,
+            grid,
+            &mut exchange,
+            &free,
+            &data,
+            config.tau,
+            motion.time,
+            step,
+            &step_diag,
+            &mut motion.d,
+            &mut motion.v,
+            &mut motion.a,
+            &mut workspace,
+            &mut short_x,
+            &mut short_b,
+            &mut zeros,
+            &mut load_now,
+            &mut load_next,
+            &mut stiff,
+            &mut damp,
+            &mut previous_v,
+            &mut work,
+            &mut loss,
+            config.threads,
+        )?;
+        motion.completed += 1;
+        // Время — число шагов на шаг, а не сумма: сумма копит округление.
+        motion.time = motion.completed as f64 * config.tau;
+        taken += 1;
+        residual = info.residual;
+        center_w = vibration::center_deflection(ctx, grid, &motion.d);
+        vibration::emit(
+            ctx,
+            &mut output,
+            &vibration::line(
+                motion.completed,
+                motion.time,
+                vibration::mechanical_energy(
+                    ctx,
+                    grid,
+                    &mut exchange,
+                    &data,
+                    &motion.v,
+                    &motion.d,
+                    &mut stiff,
+                )?,
+                work,
+                loss,
+                center_w,
+                residual,
+                info.iterations,
+            ),
+        )?;
+    }
+
+    let energy_end = vibration::mechanical_energy(
+        ctx,
+        grid,
+        &mut exchange,
+        &data,
+        &motion.v,
+        &motion.d,
+        &mut stiff,
+    )?;
+    vibration::emit(
+        ctx,
+        &mut output,
+        &format!(
+            "segment energy_start {energy_start} energy_end {energy_end} work {work} loss {loss}"
+        ),
+    )?;
+    if let Some(path) = &config.checkpoint {
+        with_file(ctx, path, FileMode::Write, |file| {
+            write_checkpoint(
+                ctx,
+                file,
+                &data,
+                motion.completed,
+                config.tau,
+                motion.time,
+                &motion.d,
+                &motion.v,
+                &motion.a,
+            )
+        })?;
+    }
+    Ok(Segment {
+        completed_steps: motion.completed,
+        energy_start,
+        energy_end,
+        work,
+        loss,
+        center_w,
+        last_residual: residual,
+    })
+}
+
+fn step_count(time_end: f64, tau: f64) -> ProjectResult<u64> {
+    if !(tau.is_finite() && tau > 0.0 && time_end.is_finite() && time_end >= 0.0) {
+        return Err(ProjectError::InvalidArgs(
+            "шаг по времени должен быть положительным, а время счёта неотрицательным".into(),
+        ));
+    }
+    let steps = (time_end / tau).round();
+    if !steps.is_finite() || (steps * tau - time_end).abs() > 1e-8 * tau {
+        return Err(ProjectError::InvalidArgs(
+            "время счёта должно быть целым числом шагов".into(),
+        ));
+    }
+    Ok(steps as u64)
+}
+
+fn read_motion(ctx: &Context, config: &Config, data: &Data, n: usize) -> ProjectResult<Motion> {
+    let path = config
+        .checkpoint
+        .as_ref()
+        .ok_or_else(|| ProjectError::InvalidArgs("для продолжения нужен --checkpoint".into()))?;
+    let missing = !path.exists();
+    if ctx.allreduce_sum(if missing { 1.0 } else { 0.0 }) != 0.0 {
+        return Err(ProjectError::InvalidArgs(
+            "файл контрольной точки не найден".into(),
+        ));
+    }
+    let state = with_file(ctx, path, FileMode::Read, |file| {
+        read_checkpoint(ctx, file, data)
+    })?;
+    if (state.header.tau - config.tau).abs() > 1e-12 * config.tau {
+        return Err(ProjectError::InvalidArgs(
+            "шаг контрольной точки не совпал с --tau".into(),
+        ));
+    }
+    if state.deflection.len() != n || state.velocity.len() != n || state.acceleration.len() != n {
+        return Err(ProjectError::DimensionMismatch(
+            "кусок контрольной точки не совпал с полосой".into(),
+        ));
+    }
+    Ok(Motion {
+        d: state.deflection,
+        v: state.velocity,
+        a: state.acceleration,
+        completed: state.header.completed_steps,
+        time: state.header.time,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::solve_owned;
