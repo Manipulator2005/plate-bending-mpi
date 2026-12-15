@@ -11,7 +11,7 @@ mod file;
 mod layout;
 mod persistent;
 
-pub use bending::{ActionTiming, Bending, Distribution, LocalMultiply, LocalWorkspace, NeighborDofs, RankCpus};
+pub use bending::{ActionTiming, Bending, Distribution, InverseDiagonal, LocalMultiply, LocalWorkspace, NeighborDofs, RankCpus};
 pub use context::{Context, Unavailable};
 pub use file::{FileMode, FileSession, with_file};
 pub use layout::component_offset;
