@@ -3,11 +3,11 @@
 //! Модуль строит матрицу одного элемента, интегрируя кривизны базиса,
 //! и применяет ту же форму к каждому прямоугольнику сетки.
 
-use crate::BfsAndGeometry::bfs::{GAUSS_POINTS, GAUSS_WEIGHTS, basis_at};
-use crate::ReductionAndSolution::reduction::chunk_idx;
 use crate::errors::ProjectError;
 use crate::errors::ProjectResult;
 use crate::grid::Grid;
+use crate::BfsAndGeometry::bfs::{basis_at, GAUSS_POINTS, GAUSS_WEIGHTS};
+use crate::ReductionAndSolution::reduction::chunk_idx;
 use rayon::prelude::*;
 
 /// Локальная матрица 16 на 16 одного прямоугольника.
@@ -257,7 +257,9 @@ pub fn bending_diagonal(
     nthreads: usize,
 ) -> ProjectResult<()> {
     let element_diagonal = bending_element_diagonal(flexural, nu);
-    assemble_elements(grid, nthreads, diag, |i, j, _| element_diagonal(grid, i, j))
+    assemble_elements(grid, nthreads, diag, |i, j, _| {
+        element_diagonal(grid, i, j, &[0.0; 16])
+    })
 }
 
 /// bending_element(flexural, nu) -> impl Fn(&Grid, usize, usize, &\[f64; 16\]) -> Result<\[f64; 16\], ProjectError>
@@ -281,10 +283,12 @@ pub fn bending_element(
     move |grid, i, j, u| element_bending_action(grid.h_xi(i)?, grid.h_yi(j)?, flexural, nu, u)
 }
 
-/// bending_element_diagonal(flexural, nu) -> impl Fn(&Grid, usize, usize) -> Result<\[f64; 16\], ProjectError>
+/// bending_element_diagonal(flexural, nu) -> impl Fn(&Grid, usize, usize, &\[f64; 16\]) -> Result<\[f64; 16\], ProjectError>
 ///
-/// Диагональ матрицы `K` прямоугольника `(i, j)` сетки. Диагональ собранной
-/// матрицы — сумма этих диагоналей по прямоугольникам, касающимся узла.
+/// Диагональ матрицы `K` прямоугольника `(i, j)`: шестнадцать чисел локальной
+/// матрицы. Последний аргумент не читается, он совпадает с аргументом локального
+/// оператора. Диагональ собранной матрицы — сумма этих диагоналей по
+/// прямоугольникам, касающимся узла.
 ///
 /// # Example
 /// ```
@@ -292,14 +296,14 @@ pub fn bending_element(
 /// use plate_bending::grid::Grid;
 ///
 /// let grid = Grid::new(&[0.0, 1.0], &[0.0, 1.0]).unwrap();
-/// let diagonal = bending_element_diagonal(1.0, 0.3)(&grid, 0, 0).unwrap();
+/// let diagonal = bending_element_diagonal(1.0, 0.3)(&grid, 0, 0, &[0.0; 16]).unwrap();
 /// assert!(diagonal.iter().all(|value| *value > 0.0));
 /// ```
 pub fn bending_element_diagonal(
     flexural: f64,
     nu: f64,
-) -> impl Fn(&Grid, usize, usize) -> ProjectResult<[f64; 16]> + Sync {
-    move |grid, i, j| Ok(bending_matrix(grid.h_xi(i)?, grid.h_yi(j)?, flexural, nu)?.1)
+) -> impl Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]> + Sync {
+    move |grid, i, j, _| Ok(bending_matrix(grid.h_xi(i)?, grid.h_yi(j)?, flexural, nu)?.1)
 }
 
 #[cfg(test)]
@@ -474,10 +478,10 @@ mod tests {
                 let want = element_bending_action(hx, hy, 1.0, 0.3, &u).unwrap();
                 assert_eq!(element(&grid, i, j, &u).unwrap(), want);
                 let want = bending_matrix(hx, hy, 1.0, 0.3).unwrap().1;
-                assert_eq!(element_diagonal(&grid, i, j).unwrap(), want);
+                assert_eq!(element_diagonal(&grid, i, j, &[0.0; 16]).unwrap(), want);
             }
         }
         assert!(element(&grid, grid.n_x(), 0, &u).is_err());
-        assert!(element_diagonal(&grid, 0, grid.n_y()).is_err());
+        assert!(element_diagonal(&grid, 0, grid.n_y(), &[0.0; 16]).is_err());
     }
 }

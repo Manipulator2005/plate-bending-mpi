@@ -266,10 +266,12 @@ pub fn viscous_element<'a>(
     }
 }
 
-/// viscous_element_diagonal(eta, flexural, nu) -> impl Fn(&Grid, usize, usize) -> Result<\[f64; 16\], ProjectError>
+/// viscous_element_diagonal(eta, flexural, nu) -> impl Fn(&Grid, usize, usize, &\[f64; 16\]) -> Result<\[f64; 16\], ProjectError>
 ///
-/// Диагональ матрицы `C_b` прямоугольника `(i, j)` сетки. При `η = 0`
-/// в прямоугольнике диагональ нулевая, обращать её отдельно от `M` и `K` нельзя.
+/// Диагональ матрицы `C_b` прямоугольника `(i, j)`: шестнадцать чисел локальной
+/// матрицы. Последний аргумент не читается, он совпадает с аргументом локального
+/// оператора. При `η = 0` в прямоугольнике диагональ нулевая, обращать её
+/// отдельно от `M` и `K` нельзя.
 ///
 /// # Example
 /// ```
@@ -278,15 +280,15 @@ pub fn viscous_element<'a>(
 ///
 /// let grid = Grid::new(&[0.0, 1.0], &[0.0, 1.0]).unwrap();
 /// let eta = |x: f64, _y: f64| 0.02 * (1.0 + x);
-/// let diagonal = viscous_element_diagonal(&eta, 1.0, 0.3)(&grid, 0, 0).unwrap();
+/// let diagonal = viscous_element_diagonal(&eta, 1.0, 0.3)(&grid, 0, 0, &[0.0; 16]).unwrap();
 /// assert!(diagonal.iter().all(|value| *value > 0.0));
 /// ```
 pub fn viscous_element_diagonal<'a>(
     eta: &'a (impl Fn(f64, f64) -> f64 + Sync),
     flexural: f64,
     nu: f64,
-) -> impl Fn(&Grid, usize, usize) -> ProjectResult<[f64; 16]> + Sync + 'a {
-    move |grid, i, j| Ok(viscous_matrix(Rectangle::from_grid(grid, i, j)?, eta, flexural, nu)?.1)
+) -> impl Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]> + Sync + 'a {
+    move |grid, i, j, _| Ok(viscous_matrix(Rectangle::from_grid(grid, i, j)?, eta, flexural, nu)?.1)
 }
 
 #[cfg(test)]
@@ -527,11 +529,14 @@ mod tests {
                 let want = viscous_matrix(rectangle, &stage_two_eta, 1.0, 0.3)
                     .unwrap()
                     .1;
-                assert_eq!(element_diagonal(&grid, i, j).unwrap(), want);
+                assert_eq!(element_diagonal(&grid, i, j, &[0.0; 16]).unwrap(), want);
             }
         }
         assert!(element(&grid, grid.n_x(), 0, &u).is_err());
         let zero = viscous_element_diagonal(&|_, _| 0.0, 1.0, 0.3);
-        assert!(zero(&grid, 0, 0).unwrap().iter().all(|value| *value == 0.0));
+        assert!(zero(&grid, 0, 0, &[0.0; 16])
+            .unwrap()
+            .iter()
+            .all(|value| *value == 0.0));
     }
 }

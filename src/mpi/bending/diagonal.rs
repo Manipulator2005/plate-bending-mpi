@@ -18,11 +18,10 @@ impl Distribution {
         multiply: &mut LocalMultiply<'_>,
         bending: Bending,
     ) -> ProjectResult<()> {
-        let element_diagonal = bending_element_diagonal(bending.flexural, bending.nu);
         self.distributed_action(
             multiply,
             check_bending_material(bending),
-            |grid, i, j, _| element_diagonal(grid, i, j),
+            bending_element_diagonal(bending.flexural, bending.nu),
         )
     }
 
@@ -36,11 +35,10 @@ impl Distribution {
         eta: &(impl Fn(f64, f64) -> f64 + Sync),
         bending: Bending,
     ) -> ProjectResult<()> {
-        let element_diagonal = viscous_element_diagonal(eta, bending.flexural, bending.nu);
         self.distributed_action(
             multiply,
             check_bending_material(bending),
-            |grid, i, j, _| element_diagonal(grid, i, j),
+            viscous_element_diagonal(eta, bending.flexural, bending.nu),
         )
     }
 }
