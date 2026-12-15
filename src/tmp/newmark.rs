@@ -12,19 +12,19 @@
 //! [`step`] делает один полный шаг: нагрузка, прогноз, система
 //! `M + τ/2 C + τ²/4 K` через распределённый PCG, коррекция, работа и потери.
 
-use crate::BfsAndGeometry::bending::{bending_matrix, element_bending_action};
+use crate::BfsAndGeometry::bending::{bending_element, bending_element_diagonal};
+use crate::BfsAndGeometry::viscous::{viscous_element, viscous_element_diagonal};
 use crate::DistributedOperatorsAndCheckpoint::{OwnedFree, PcgWorkspace, StripExchange};
 use crate::ReductionAndSolution::pcg::PcgInfo;
 use crate::data::Data;
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
-use crate::mpi::Context;
+use crate::mpi::{Context, InverseDiagonal};
 use crate::solver::solve_owned;
 use crate::tmp::forms::{
     element_load, element_mass_action, element_mass_diagonal, element_support_action,
     element_support_diagonal,
 };
-use crate::tmp::viscous::{Rectangle, element_viscous_action, viscous_matrix};
 
 const OMEGA: f64 = 5.0;
 
@@ -185,19 +185,14 @@ pub(crate) fn solve_linear(
     workspace: &mut PcgWorkspace,
     nthreads: usize,
 ) -> ProjectResult<PcgInfo> {
-    let prec = |residual: &[f64], z: &mut [f64]| {
-        for (z_i, (&r_i, &a_ii)) in z.iter_mut().zip(residual.iter().zip(diag)) {
-            *z_i = r_i / a_ii;
-        }
-        Ok(())
-    };
+    let inverse = InverseDiagonal::new(diag)?;
     solve_owned(
         ctx,
         grid,
         free,
         exchange,
         &|grid, i, j, u| action_of(data, factors, grid, i, j, u),
-        &prec,
+        &|residual, z| inverse.apply(residual, z),
         x,
         b,
         workspace,
@@ -254,6 +249,7 @@ pub(crate) fn diagonal_of(
     grid: &Grid,
     i: usize,
     j: usize,
+    values: &[f64; 16],
 ) -> ProjectResult<[f64; 16]> {
     let (hx, hy) = (grid.h_xi(i)?, grid.h_yi(j)?);
     let mut diag = [0.0; 16];
@@ -265,12 +261,12 @@ pub(crate) fn diagonal_of(
         );
     }
     if factors.damping != 0.0 {
-        let rectangle = Rectangle::from_grid(grid, i, j)?;
-        let viscous = viscous_matrix(rectangle, grid.lx(), data.flexural(), data.nu())?.1;
-        add(&mut diag, viscous, factors.damping);
+        let eta = |x, y| data.eta(x, y);
+        let viscous = viscous_element_diagonal(&eta, data.flexural(), data.nu());
+        add(&mut diag, viscous(grid, i, j, values)?, factors.damping);
     }
     if factors.stiffness != 0.0 {
-        let mut elastic = bending_matrix(hx, hy, data.flexural(), data.nu())?.1;
+        let mut elastic = bending_element_diagonal(data.flexural(), data.nu())(grid, i, j, values)?;
         if data.on_pillow(i, j)? {
             add(
                 &mut elastic,
@@ -306,12 +302,12 @@ fn action_of(
         );
     }
     if factors.damping != 0.0 {
-        let rectangle = Rectangle::from_grid(grid, i, j)?;
-        let viscous = element_viscous_action(rectangle, grid.lx(), data.flexural(), data.nu(), u)?;
-        add(&mut force, viscous, factors.damping);
+        let eta = |x, y| data.eta(x, y);
+        let viscous = viscous_element(&eta, data.flexural(), data.nu());
+        add(&mut force, viscous(grid, i, j, u)?, factors.damping);
     }
     if factors.stiffness != 0.0 {
-        let mut elastic = element_bending_action(hx, hy, data.flexural(), data.nu(), u)?;
+        let mut elastic = bending_element(data.flexural(), data.nu())(grid, i, j, u)?;
         if data.on_pillow(i, j)? {
             add(
                 &mut elastic,
