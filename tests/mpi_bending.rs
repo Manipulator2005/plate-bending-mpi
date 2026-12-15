@@ -4,11 +4,14 @@
 //! Запуск на нескольких процессах:
 //! `mpirun -np 3 target/debug/deps/mpi_bending-<хеш>`.
 
-use plate_bending::BfsAndGeometry::bending::bending_action;
-use plate_bending::BfsAndGeometry::viscous::viscous_action;
+use plate_bending::BfsAndGeometry::bending::{assemble_elements, bending_action, bending_diagonal};
+use plate_bending::BfsAndGeometry::viscous::{viscous_action, viscous_element_diagonal};
 use plate_bending::errors::{ProjectError, ProjectResult};
 use plate_bending::grid::Grid;
-use plate_bending::mpi::{ActionTiming, Bending, Context, Distribution, LocalMultiply, LocalWorkspace, NeighborDofs};
+use plate_bending::mpi::{
+    ActionTiming, Bending, Context, Distribution, InverseDiagonal, LocalMultiply, LocalWorkspace,
+    NeighborDofs,
+};
 
 fn stage_one() -> Grid {
     Grid::new(&[0.0, 0.2, 0.5, 0.8, 1.0], &[0.0, 0.25, 0.5, 0.75, 1.0]).unwrap()
@@ -120,6 +123,7 @@ fn halo_messages_move_the_interface_and_check_the_vectors() {
     let halo = dist.halo.clone();
     let interface = dist.to_right.as_ref().map(|right| right.global.clone());
     let actions_match = distributed_actions_match_serial(&ctx, &grid);
+    let diagonals_match = distributed_diagonals_match_serial(&ctx, &grid);
     let timing_ok = timing_accumulates_and_takes_the_slowest_rank(&ctx, &grid);
     let lists_ok = lists_are_exchanged_and_checked(&ctx, &grid);
     drop(ctx);
@@ -169,6 +173,7 @@ fn halo_messages_move_the_interface_and_check_the_vectors() {
         assert_eq!(force[owned.len() + offset], global as f64);
     }
     assert!(actions_match);
+    assert!(diagonals_match);
     assert!(timing_ok);
     assert!(lists_ok);
 }
@@ -285,6 +290,84 @@ fn distributed_actions_match_serial(ctx: &Context, grid: &Grid) -> bool {
             },
         )
         .is_err();
+    ctx.allreduce_sum(if ok { 0.0 } else { 1.0 }) == 0.0
+}
+
+fn distributed_diagonals_match_serial(ctx: &Context, grid: &Grid) -> bool {
+    let dist = Distribution::connect(ctx, grid).unwrap();
+    let table = dist.local_of_global(grid.n_dofs()).unwrap();
+    let global_u: Vec<f64> = (0..grid.n_dofs()).map(|index| index as f64).collect();
+    let bending = Bending {
+        flexural: 1.0,
+        nu: 0.3,
+    };
+    let mut serial_bending = vec![0.0; grid.n_dofs()];
+    bending_diagonal(grid, 1.0, 0.3, &mut serial_bending, 1).unwrap();
+    let mut serial_viscous = vec![0.0; grid.n_dofs()];
+    let viscous = viscous_element_diagonal(&stage_two_eta, 1.0, 0.3);
+    assemble_elements(grid, 1, &mut serial_viscous, |i, j, _| {
+        viscous(grid, i, j, &[0.0; 16])
+    })
+    .unwrap();
+
+    let mut ok = true;
+    for &nthreads in &[1usize, 3] {
+        ok &= matches_serial(
+            &dist,
+            grid,
+            &table,
+            &global_u,
+            &serial_bending,
+            nthreads,
+            |u, v, workspace, threads| {
+                let multiply = &mut LocalMultiply {
+                    ctx,
+                    grid,
+                    local_of_global: &table,
+                    u,
+                    v,
+                    workspace,
+                    nthreads: threads,
+                };
+                dist.distributed_bending_diagonal(multiply, bending)
+            },
+        );
+        ok &= matches_serial(
+            &dist,
+            grid,
+            &table,
+            &global_u,
+            &serial_viscous,
+            nthreads,
+            |u, v, workspace, threads| {
+                let multiply = &mut LocalMultiply {
+                    ctx,
+                    grid,
+                    local_of_global: &table,
+                    u,
+                    v,
+                    workspace,
+                    nthreads: threads,
+                };
+                dist.distributed_viscous_diagonal(multiply, &stage_two_eta, bending)
+            },
+        );
+    }
+
+    let owned_diagonal: Vec<f64> = dist
+        .owned
+        .iter()
+        .map(|&global| serial_bending[global])
+        .collect();
+    let r: Vec<f64> = dist.owned.iter().map(|&global| global as f64).collect();
+    let mut z = vec![0.0; r.len()];
+    ok &= InverseDiagonal::new(&owned_diagonal).is_ok_and(|inverse| {
+        inverse.apply(&r, &mut z).is_ok()
+            && z.iter()
+                .zip(&r)
+                .zip(&owned_diagonal)
+                .all(|((z, r), d)| (z * d - r).abs() <= 1e-12 * r.abs().max(1.0))
+    });
     ctx.allreduce_sum(if ok { 0.0 } else { 1.0 }) == 0.0
 }
 
