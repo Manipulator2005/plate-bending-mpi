@@ -4,8 +4,8 @@ use super::super::Context;
 use super::distribution::Distribution;
 use super::exchange::local_slots;
 use super::workspace::{ElementColumns, LocalWorkspace, element_forces};
-use crate::BfsAndGeometry::bending::element_bending_action;
-use crate::BfsAndGeometry::viscous::{Rectangle, element_viscous_action};
+use crate::BfsAndGeometry::bending::bending_element;
+use crate::BfsAndGeometry::viscous::viscous_element;
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
 use mpi::collective::SystemOperation;
@@ -75,7 +75,7 @@ impl ActionTiming {
     }
 }
 
-fn check_bending_material(bending: Bending) -> ProjectResult<()> {
+pub(super) fn check_bending_material(bending: Bending) -> ProjectResult<()> {
     if !bending.flexural.is_finite()
         || bending.flexural <= 0.0
         || !(-1.0 < bending.nu && bending.nu < 0.5)
@@ -168,11 +168,17 @@ fn validate_action(
 }
 
 impl Distribution {
-    fn distributed_action(
+    /// distributed_action(multiply, parameters, element_action) -> Result<(), ProjectError>
+    ///
+    /// Прибавляет к своим ячейкам `v` сборку локального оператора `element_action`
+    /// по прямоугольникам ранга: обмен поля, силы своих прямоугольников,
+    /// возврат сил фиктивных узлов владельцу. `parameters` — итог проверки
+    /// параметров оператора; ошибка у любого ранга останавливает все.
+    pub(super) fn distributed_action(
         &self,
         multiply: &mut LocalMultiply<'_>,
         parameters: ProjectResult<()>,
-        element_action: impl Fn(usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]> + Sync,
+        element_action: impl Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]> + Sync,
     ) -> ProjectResult<()> {
         multiply.ctx.assert_thread();
         let started = time();
@@ -240,11 +246,12 @@ impl Distribution {
         multiply: &mut LocalMultiply<'_>,
         bending: Bending,
     ) -> ProjectResult<()> {
-        let grid = multiply.grid;
         let Bending { flexural, nu } = bending;
-        self.distributed_action(multiply, check_bending_material(bending), |i, j, values| {
-            element_bending_action(grid.h_xi(i)?, grid.h_yi(j)?, flexural, nu, values)
-        })
+        self.distributed_action(
+            multiply,
+            check_bending_material(bending),
+            bending_element(flexural, nu),
+        )
     }
 
     /// distributed_viscous(multiply, eta, bending) -> Result<(), ProjectError>
@@ -258,11 +265,11 @@ impl Distribution {
         eta: &(impl Fn(f64, f64) -> f64 + Sync),
         bending: Bending,
     ) -> ProjectResult<()> {
-        let grid = multiply.grid;
         let Bending { flexural, nu } = bending;
-        self.distributed_action(multiply, check_bending_material(bending), |i, j, values| {
-            let rectangle = Rectangle::from_grid(grid, i, j)?;
-            element_viscous_action(rectangle, eta, flexural, nu, values)
-        })
+        self.distributed_action(
+            multiply,
+            check_bending_material(bending),
+            viscous_element(eta, flexural, nu),
+        )
     }
 }

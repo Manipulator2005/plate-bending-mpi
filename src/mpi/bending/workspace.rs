@@ -125,7 +125,7 @@ fn add_chunk(
     columns: &ElementColumns<'_>,
     chunk_count: usize,
     partial: &mut [f64],
-    element_action: &impl Fn(usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]>,
+    element_action: &impl Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]>,
 ) -> ProjectResult<()> {
     let local_len = columns.u.len();
     let n_columns = columns.elements.len();
@@ -137,7 +137,7 @@ fn add_chunk(
         let global_dofs = columns.grid.element_dofs(i, j)?;
         let slots = local_degrees(columns.local_of_global, local_len, &global_dofs, i, j)?;
         let element_input = slots.map(|index| columns.u[index]);
-        let force = element_action(i, j, &element_input)?;
+        let force = element_action(columns.grid, i, j, &element_input)?;
         for (index, value) in slots.into_iter().zip(force) {
             partial[index] += value;
         }
@@ -163,7 +163,7 @@ pub(super) fn element_forces(
     owned_len: usize,
     nthreads: usize,
     workspace: &mut LocalWorkspace,
-    element_action: impl Fn(usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]> + Sync,
+    element_action: impl Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]> + Sync,
 ) -> ProjectResult<()> {
     let n_columns = columns.elements.len();
     let element_count = n_columns * columns.grid.n_y();
