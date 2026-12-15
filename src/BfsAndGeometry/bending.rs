@@ -3,11 +3,11 @@
 //! Модуль строит матрицу одного элемента, интегрируя кривизны базиса,
 //! и применяет ту же форму к каждому прямоугольнику сетки.
 
+use crate::BfsAndGeometry::bfs::{GAUSS_POINTS, GAUSS_WEIGHTS, basis_at};
+use crate::ReductionAndSolution::reduction::chunk_idx;
 use crate::errors::ProjectError;
 use crate::errors::ProjectResult;
 use crate::grid::Grid;
-use crate::BfsAndGeometry::bfs::{basis_at, GAUSS_POINTS, GAUSS_WEIGHTS};
-use crate::ReductionAndSolution::reduction::chunk_idx;
 use rayon::prelude::*;
 
 /// Локальная матрица 16 на 16 одного прямоугольника.

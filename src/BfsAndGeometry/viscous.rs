@@ -534,9 +534,11 @@ mod tests {
         }
         assert!(element(&grid, grid.n_x(), 0, &u).is_err());
         let zero = viscous_element_diagonal(&|_, _| 0.0, 1.0, 0.3);
-        assert!(zero(&grid, 0, 0, &[0.0; 16])
-            .unwrap()
-            .iter()
-            .all(|value| *value == 0.0));
+        assert!(
+            zero(&grid, 0, 0, &[0.0; 16])
+                .unwrap()
+                .iter()
+                .all(|value| *value == 0.0)
+        );
     }
 }

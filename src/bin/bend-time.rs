@@ -21,7 +21,9 @@ use plate_bending::BfsAndGeometry::bending::bending_action;
 use plate_bending::BfsAndGeometry::viscous::viscous_action;
 use plate_bending::errors::{ProjectError, ProjectResult};
 use plate_bending::grid::Grid;
-use plate_bending::mpi::{ActionTiming, Bending, Context, Distribution, LocalMultiply, LocalWorkspace};
+use plate_bending::mpi::{
+    ActionTiming, Bending, Context, Distribution, LocalMultiply, LocalWorkspace,
+};
 
 const HEADER: &str = "operator,np,threads,cells,dofs,warmup,calls,repeats,\
 compute_s,exchange_s,sync_s,total_s,total_min_s,total_max_s,rel_difference";
