@@ -143,11 +143,13 @@ moments
 Файлы:
 
 - `src/BfsAndGeometry/viscous.rs` — вязкая изгибная форма \(C_b\): матрица прямоугольника с местной вязкостью \(\eta(x, y)\) и её диагональ (`viscous_matrix`), сила одного прямоугольника (`element_viscous_action`) и последовательное действие на всю пластину (`viscous_action`);
-- `src/mpi/bending/` — распределённое умножение на \(K\) и \(C_b\). Наружные имена те же, что были в одном файле: `Distribution`, `NeighborDofs`, `Bending`, `LocalMultiply`, `LocalWorkspace`, `RankCpus`, `ActionTiming`;
+- локальные операторы и диагонали прямоугольника с сигнатурой `Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]>`: `bending_element` и `bending_element_diagonal` для \(K\), `viscous_element` и `viscous_element_diagonal` для \(C_b\). У диагонали аргумент из 16 чисел не читается;
+- `src/mpi/bending/` — распределённое умножение на \(K\) и \(C_b\). Наружные имена: `Distribution`, `NeighborDofs`, `Bending`, `LocalMultiply`, `LocalWorkspace`, `RankCpus`, `ActionTiming`, `InverseDiagonal`;
   - `distribution.rs` — полосы столбцов элементов по рангам и таблица локальных номеров;
   - `exchange.rs` — обмен значениями фиктивных узлов с левым соседом и возврат сил стыка владельцу;
   - `workspace.rs` — куски по потокам, пул и закрепление за физическими ядрами, `prepare`;
   - `action.rs` — умножение на \(K\) и на \(C_b\), проверки и замер участков;
+  - `diagonal.rs` — диагонали \(K\) и \(C_b\) на своих узлах с возвратом вкладов стыка владельцу и `InverseDiagonal` — предобусловливатель Якоби для PCG; обращается уже сложенная диагональ, например \(\operatorname{diag} M + a \operatorname{diag} C_b + b \operatorname{diag} K\);
 - `src/bin/bend-time.rs` — замер одного умножения по образцу лекций, результат в CSV;
 - `scripts/bend-time.sbatch`, `scripts/bend-time.sh` — запуск замера на Nieve;
 - `tests/mpi_bending.rs` — сверка распределённого умножения с последовательным на 3 рангах.
