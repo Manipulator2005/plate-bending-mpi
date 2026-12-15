@@ -2,8 +2,8 @@
 //!
 //! [`solve_owned`] решает систему на свободных неизвестных своего ранга.
 //! [`jacobi`] собирает диагональ предобусловливателя.
-//! [`execute`] проводит шаги и пишет отчёт. Сам шаг Ньюмарка и энергия
-//! лежат в [`crate::tmp`], пока ветки участников не слиты.
+//! [`execute`] проводит шаги и пишет отчёт. Шаг Ньюмарка лежит в [`crate::tmp`].
+//! Силы и диагонали `K` и `C_b` он берёт из [`crate::BfsAndGeometry`].
 
 use std::cell::RefCell;
 
@@ -57,7 +57,7 @@ use crate::tmp::vibration;
 ///
 /// # Example
 /// ```
-/// use plate_bending::BfsAndGeometry::bending::element_bending_action;
+/// use plate_bending::BfsAndGeometry::bending::bending_element;
 /// use plate_bending::DistributedOperatorsAndCheckpoint::{OwnedFree, PcgWorkspace, StripExchange};
 /// use plate_bending::ElementalFormsOfLoadAndSupport::bc::hinge_mask;
 /// use plate_bending::data::Data;
@@ -78,7 +78,7 @@ use crate::tmp::vibration;
 ///     grid,
 ///     &free,
 ///     &mut exchange,
-///     &|grid, i, j, u| element_bending_action(grid.h_xi(i)?, grid.h_yi(j)?, d, nu, u),
+///     &|grid, i, j, u| bending_element(d, nu)(grid, i, j, u),
 ///     &|residual, z| {
 ///         z.clone_from_slice(residual);
 ///         Ok(())
@@ -237,11 +237,11 @@ pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> 
         stiffness: 0.0,
     };
     let step = newmark::system_factors(config.tau)?;
-    let mass_diag = jacobi(ctx, grid, &mut exchange, &free, &|grid, i, j, _| {
-        newmark::diagonal_of(&data, mass, grid, i, j)
+    let mass_diag = jacobi(ctx, grid, &mut exchange, &free, &|grid, i, j, values| {
+        newmark::diagonal_of(&data, mass, grid, i, j, values)
     })?;
-    let step_diag = jacobi(ctx, grid, &mut exchange, &free, &|grid, i, j, _| {
-        newmark::diagonal_of(&data, step, grid, i, j)
+    let step_diag = jacobi(ctx, grid, &mut exchange, &free, &|grid, i, j, values| {
+        newmark::diagonal_of(&data, step, grid, i, j, values)
     })?;
     let mut workspace = PcgWorkspace::new(free.len());
     let mut short_x = vec![0.0; free.len()];
@@ -462,7 +462,7 @@ fn read_motion(ctx: &Context, config: &Config, data: &Data, n: usize) -> Project
 #[cfg(test)]
 mod tests {
     use super::solve_owned;
-    use crate::BfsAndGeometry::bending::element_bending_action;
+    use crate::BfsAndGeometry::bending::bending_element;
     use crate::DistributedOperatorsAndCheckpoint::{OwnedFree, PcgWorkspace, StripExchange};
     use crate::ElementalFormsOfLoadAndSupport::bc::hinge_mask;
     use crate::ElementalFormsOfLoadAndSupport::free::{free_diagonal, reduced_rhs};
@@ -505,11 +505,11 @@ mod tests {
             }
         }
 
+        let bending = bending_element(flexural, nu);
         let operator = |grid: &Grid, i: usize, j: usize, u: &[f64; 16]| {
-            let (hx, hy) = (grid.h_xi(i)?, grid.h_yi(j)?);
-            let mut force = element_bending_action(hx, hy, flexural, nu, u)?;
+            let mut force = bending(grid, i, j, u)?;
             if data.on_pillow(i, j)? {
-                let support = element_support_action(hx, hy, ks, u)?;
+                let support = element_support_action(grid.h_xi(i)?, grid.h_yi(j)?, ks, u)?;
                 for (slot, extra) in force.iter_mut().zip(support) {
                     *slot += extra;
                 }
