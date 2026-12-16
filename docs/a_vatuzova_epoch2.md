@@ -1,6 +1,6 @@
 # Этап 2. Распределённое умножение на $K$ и $C_b$: замер ускорения
 
-Часть Ватузовой Анастасии Валерьевны. 
+Часть Щуки. 
 
 Код: `src/BfsAndGeometry/viscous.rs`, `src/mpi/bending/mod.rs`, `src/mpi/bending/distribution.rs`, `src/mpi/bending/exchange.rs`, `src/mpi/bending/workspace.rs`, `src/mpi/bending/action.rs`, `src/mpi/bending/diagonal.rs`, `src/bin/bend-time.rs`, `scripts/bend-time.sh`, `scripts/bend-time.sbatch`. 
 
