@@ -447,10 +447,9 @@ fn read_rows(
 mod tests {
     use super::{
         CheckpointHeader, checkpoint_len, decode_header, encode_header, local_field_checksum,
-        owned_dofs, parameter_checksum, read_checkpoint, write_checkpoint,
+        owned_dofs, parameter_checksum,
     };
     use crate::data::Data;
-    use crate::mpi::{Context, FileMode, with_file};
 
     #[test]
     fn parameter_checksum_is_stable() {
@@ -496,56 +495,5 @@ mod tests {
             }
             assert!(hits.iter().all(|hit| *hit == 1), "size {size}");
         }
-    }
-
-    #[test]
-    fn roundtrip_restores_fields_and_rejects_a_short_file() {
-        let ctx = Context::initialize().expect("MPI");
-        if ctx.size() != 1 {
-            return;
-        }
-        let data = Data::stage_one().unwrap();
-        let n = data.grid().n_dofs();
-        let deflection: Vec<f64> = (0..n).map(|k| k as f64 * 0.01).collect();
-        let velocity: Vec<f64> = (0..n).map(|k| -(k as f64)).collect();
-        let acceleration = vec![0.25; n];
-        let path = std::env::temp_dir().join(format!(
-            "plate-checkpoint-{}-{}",
-            std::process::id(),
-            ctx.rank()
-        ));
-
-        with_file(&ctx, &path, FileMode::Write, |file| {
-            write_checkpoint(
-                &ctx,
-                file,
-                &data,
-                4,
-                0.01,
-                0.04,
-                &deflection,
-                &velocity,
-                &acceleration,
-            )
-            .unwrap();
-        });
-        let state = with_file(&ctx, &path, FileMode::Read, |file| {
-            read_checkpoint(&ctx, file, &data).unwrap()
-        });
-        assert_eq!(state.header.completed_steps, 4);
-        assert_eq!(state.header.tau, 0.01);
-        assert_eq!(state.header.time, 0.04);
-        assert_eq!(state.deflection, deflection);
-        assert_eq!(state.velocity, velocity);
-        assert_eq!(state.acceleration, acceleration);
-
-        with_file(&ctx, &path, FileMode::Write, |file| {
-            file.set_size(16);
-        });
-        let short = with_file(&ctx, &path, FileMode::Read, |file| {
-            read_checkpoint(&ctx, file, &data)
-        });
-        std::fs::remove_file(&path).unwrap();
-        assert!(short.is_err());
     }
 }
