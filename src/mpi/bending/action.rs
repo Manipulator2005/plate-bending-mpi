@@ -12,7 +12,7 @@ use mpi::collective::SystemOperation;
 use mpi::environment::time;
 use mpi::traits::*;
 
-/// Изгибная жёсткость `D` и коэффициент Пуассона. 
+/// Изгибная жёсткость `D` и коэффициент Пуассона.
 // Структура заводилась, чтобы удобнее передавать аргументы в функции.
 #[derive(Clone, Copy, Debug)]
 pub struct Bending {

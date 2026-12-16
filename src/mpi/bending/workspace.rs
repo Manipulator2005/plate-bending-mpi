@@ -485,7 +485,7 @@ mod tests {
         let grid = stage_one();
         let rank1 = Distribution::new(&grid, 1, 2).unwrap();
         let workspace = rank1.prepare(&grid, 2).unwrap();
-        let cpus = workspace.cpus();
+        let cpus = &workspace.cpus;
         assert_eq!(cpus.len(), workspace.threads());
         let logical = core_affinity::get_core_ids().unwrap();
         if one_per_core(&logical).len() >= cpus.len() {
