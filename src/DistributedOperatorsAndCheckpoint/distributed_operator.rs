@@ -13,6 +13,9 @@ use super::distributed::{
 };
 use super::owned_free::OwnedFree;
 
+/// Сила одного прямоугольника по его шестнадцати перемещениям.
+pub type ElementForce<'a> = &'a dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]>;
+
 /// Четыре постоянных обмена стыка одной полосы и их буферы.
 ///
 /// Создаётся один раз на расчёт: умножения на операторе память не выделяют.
@@ -65,7 +68,7 @@ impl<'a> StripExchange<'a> {
     /// Умножить оператор на кусок полосы `u` и записать результат в `v`.
     pub fn apply(
         &mut self,
-        operator: &dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]>,
+        operator: ElementForce<'_>,
         grid: &Grid,
         ctx: &Context,
         u: &[f64],
@@ -91,7 +94,7 @@ impl<'a> StripExchange<'a> {
     /// обратно в короткий вектор той же длины.
     pub fn apply_free(
         &mut self,
-        operator: &dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]>,
+        operator: ElementForce<'_>,
         grid: &Grid,
         ctx: &Context,
         free: &OwnedFree,
@@ -151,7 +154,7 @@ fn local_dof(grid: &Grid, columns: &Range<usize>, global: usize) -> Option<usize
 ///
 /// `left_column` уже принят. Силы чужого левого столбца пишутся в `force_left`.
 fn mpi_operator(
-    operator: &dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]>,
+    operator: ElementForce<'_>,
     grid: &Grid,
     ctx: &Context,
     u: &[f64],
@@ -204,34 +207,20 @@ fn mpi_operator(
 ///
 /// Длины проверяются до первого сообщения: иначе сосед остался бы ждать.
 pub fn apply_mpi_operator(
-    operator: &dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]>,
+    operator: ElementForce<'_>,
     grid: &Grid,
     ctx: &Context,
-    from_left: Option<&mut PersistentRecv<'_>>,
-    to_right: Option<&mut PersistentSend<'_>>,
-    force_to_left: Option<&mut PersistentSend<'_>>,
-    force_from_right: Option<&mut PersistentRecv<'_>>,
+    exchange: &mut StripExchange<'_>,
     u: &[f64],
     v: &mut [f64],
 ) -> ProjectResult<()> {
-    exchange_and_apply(
-        operator,
-        grid,
-        ctx,
-        from_left,
-        to_right,
-        force_to_left,
-        force_from_right,
-        &mut ColumnBuffers::new(ctx, grid),
-        u,
-        v,
-    )
+    exchange.apply(operator, grid, ctx, u, v)
 }
 
 /// Тело [`apply_mpi_operator`] на готовых буферах стыка.
 #[allow(clippy::too_many_arguments)]
 fn exchange_and_apply(
-    operator: &dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]>,
+    operator: ElementForce<'_>,
     grid: &Grid,
     ctx: &Context,
     from_left: Option<&mut PersistentRecv<'_>>,

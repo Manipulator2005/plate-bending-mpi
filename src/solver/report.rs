@@ -110,18 +110,29 @@ fn write_line(output: &mut Option<File>, text: &str) -> io::Result<()> {
     }
 }
 
-pub(crate) fn line(
-    step: u64,
-    time: f64,
-    energy: f64,
-    work: f64,
-    loss: f64,
-    center_w: f64,
-    residual: f64,
-    iterations: usize,
-) -> String {
+/// Одна строка шага в отчёте.
+pub(crate) struct StepLine {
+    pub step: u64,
+    pub time: f64,
+    pub energy: f64,
+    pub work: f64,
+    pub loss: f64,
+    pub center_w: f64,
+    pub residual: f64,
+    pub iterations: usize,
+}
+
+pub(crate) fn line(row: &StepLine) -> String {
     format!(
-        "step {step} time {time} energy {energy} work {work} loss {loss} center_w {center_w} residual {residual} iterations {iterations}"
+        "step {step} time {time} energy {energy} work {work} loss {loss} center_w {center_w} residual {residual} iterations {iterations}",
+        step = row.step,
+        time = row.time,
+        energy = row.energy,
+        work = row.work,
+        loss = row.loss,
+        center_w = row.center_w,
+        residual = row.residual,
+        iterations = row.iterations,
     )
 }
 

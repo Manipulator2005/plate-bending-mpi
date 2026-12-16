@@ -4,7 +4,9 @@
 //! локально. Скалярные произведения и нормы суммируются по процессам:
 //! у всех рангов одни и те же \(\alpha\), \(\beta\) и решение об останове.
 
-use crate::ReductionAndSolution::pcg::{PcgInfo, StopStatus, compute_residual, stop_check};
+use crate::ReductionAndSolution::pcg::{
+    LinearAction, PcgInfo, StopStatus, compute_residual, stop_check,
+};
 use crate::ReductionAndSolution::reduction::{axpy, dot};
 use crate::errors::{ProjectError, ProjectResult};
 use crate::mpi::Context;
@@ -42,6 +44,10 @@ impl PcgWorkspace {
 
     pub fn len(&self) -> usize {
         self.residual.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.residual.is_empty()
     }
 }
 
@@ -102,8 +108,8 @@ fn combine_direction(z: &[f64], p: &mut [f64], beta: f64) {
 /// Решение остаётся в локальном `x` каждого ранга.
 pub fn pcg_solve(
     ctx: &Context,
-    prec: &dyn Fn(&[f64], &mut [f64]) -> ProjectResult<()>,
-    operator: &dyn Fn(&[f64], &mut [f64]) -> ProjectResult<()>,
+    prec: LinearAction<'_>,
+    operator: LinearAction<'_>,
     x: &mut [f64],
     b: &[f64],
     workspace: &mut PcgWorkspace,

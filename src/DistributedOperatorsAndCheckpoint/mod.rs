@@ -24,6 +24,6 @@ pub use distributed::{
     prepare_receive_left_column, prepare_recv_right_force, prepare_send_left_force,
     prepare_send_right_column,
 };
-pub use distributed_operator::{StripExchange, apply_mpi_operator, owned_local_dof};
+pub use distributed_operator::{ElementForce, StripExchange, apply_mpi_operator, owned_local_dof};
 pub use distributed_pcg::{PcgWorkspace, pcg_solve};
 pub use owned_free::OwnedFree;

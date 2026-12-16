@@ -13,4 +13,4 @@ mod solver_vibrations;
 pub use report::Segment;
 pub use solver_bending::{Solution, solve};
 pub(crate) use solver_vibrations::execute;
-pub use solver_vibrations::{jacobi, solve_owned};
+pub use solver_vibrations::{OwnedSystem, jacobi, solve_owned};

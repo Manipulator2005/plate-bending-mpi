@@ -20,7 +20,7 @@ use crate::data::Data;
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
 use crate::mpi::{Context, InverseDiagonal};
-use crate::solver::solve_owned;
+use crate::solver::{OwnedSystem, solve_owned};
 use crate::tmp::forms::{
     element_load, element_mass_action, element_mass_diagonal, element_support_action,
     element_support_diagonal,
@@ -187,10 +187,12 @@ pub(crate) fn solve_linear(
 ) -> ProjectResult<PcgInfo> {
     let inverse = InverseDiagonal::new(diag)?;
     solve_owned(
-        ctx,
-        grid,
-        free,
-        exchange,
+        &mut OwnedSystem {
+            ctx,
+            grid,
+            free,
+            exchange,
+        },
         &|grid, i, j, u| action_of(data, factors, grid, i, j, u),
         &|residual, z| inverse.apply(residual, z),
         x,

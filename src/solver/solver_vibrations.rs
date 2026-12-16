@@ -8,12 +8,14 @@
 use std::cell::RefCell;
 
 use super::report::{self, Segment};
-use crate::DistributedOperatorsAndCheckpoint::distributed_operator::{StripExchange, ranks_agree};
+use crate::DistributedOperatorsAndCheckpoint::distributed_operator::{
+    ElementForce, StripExchange, ranks_agree,
+};
 use crate::DistributedOperatorsAndCheckpoint::{
     OwnedFree, PcgWorkspace, pcg_solve as distributed_pcg_solve, read_checkpoint, write_checkpoint,
 };
 use crate::ElementalFormsOfLoadAndSupport::bc::hinge_mask;
-use crate::ReductionAndSolution::pcg::PcgInfo;
+use crate::ReductionAndSolution::pcg::{LinearAction, PcgInfo};
 use crate::cli::vibrations::Config;
 use crate::data::Data;
 use crate::errors::{ProjectError, ProjectResult};
@@ -23,15 +25,24 @@ use crate::mpi::{Context, FileMode, with_file};
 use crate::tmp::newmark::{self, SystemFactors};
 use crate::tmp::vibration;
 
-/// solve_owned(ctx, grid, free, exchange, operator, prec, x, b, workspace, nthreads) -> Result<PcgInfo, ProjectError>
+/// Постановка системы на свободных неизвестных одного ранга.
+pub struct OwnedSystem<'a, 'b, 'c, 'd, 'e> {
+    /// Среда MPI. Все ранги входят в вызов вместе.
+    pub ctx: &'a Context,
+    /// Тензорная сетка.
+    pub grid: &'b Grid,
+    /// Свободные номера этого ранга.
+    pub free: &'c OwnedFree,
+    /// Обмен стыка и его буферы. Создаётся один раз на расчёт.
+    pub exchange: &'d mut StripExchange<'e>,
+}
+
+/// solve_owned(system, operator, prec, x, b, workspace, nthreads) -> Result<PcgInfo, ProjectError>
 ///
 /// Решить систему второго этапа на свободных неизвестных полосы.
 ///
 /// # Arguments
-/// - `ctx`: среда MPI. Все ранги входят в вызов вместе.
-/// - `grid`: тензорная сетка.
-/// - `free`: свободные номера этого ранга.
-/// - `exchange`: обмен стыка и его буферы. Создаётся один раз на расчёт.
+/// - `system`: ранг, сетка, свободные номера и обмен стыка.
 /// - `operator`: сила элемента по шестнадцати перемещениям. Это матрица шага,
 ///   например `M + τ/2 C + τ²/4 K`.
 /// - `prec`: предобусловливатель на свободном куске этого ранга.
@@ -62,7 +73,7 @@ use crate::tmp::vibration;
 /// use plate_bending::ElementalFormsOfLoadAndSupport::bc::hinge_mask;
 /// use plate_bending::data::Data;
 /// use plate_bending::mpi::Context;
-/// use plate_bending::solver::solve_owned;
+/// use plate_bending::solver::{OwnedSystem, solve_owned};
 ///
 /// let ctx = Context::initialize().unwrap();
 /// let data = Data::stage_one().unwrap();
@@ -74,10 +85,12 @@ use crate::tmp::vibration;
 /// let b = vec![0.0; free.len()];
 /// let mut workspace = PcgWorkspace::new(free.len());
 /// let info = solve_owned(
-///     &ctx,
-///     grid,
-///     &free,
-///     &mut exchange,
+///     &mut OwnedSystem {
+///         ctx: &ctx,
+///         grid,
+///         free: &free,
+///         exchange: &mut exchange,
+///     },
 ///     &|grid, i, j, u| bending_element(d, nu)(grid, i, j, u),
 ///     &|residual, z| {
 ///         z.clone_from_slice(residual);
@@ -93,17 +106,20 @@ use crate::tmp::vibration;
 /// assert!(x.iter().all(|value| *value == 0.0));
 /// ```
 pub fn solve_owned(
-    ctx: &Context,
-    grid: &Grid,
-    free: &OwnedFree,
-    exchange: &mut StripExchange<'_>,
-    operator: &dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]>,
-    prec: &dyn Fn(&[f64], &mut [f64]) -> ProjectResult<()>,
+    system: &mut OwnedSystem<'_, '_, '_, '_, '_>,
+    operator: ElementForce<'_>,
+    prec: LinearAction<'_>,
     x: &mut [f64],
     b: &[f64],
     workspace: &mut PcgWorkspace,
     nthreads: usize,
 ) -> ProjectResult<PcgInfo> {
+    let OwnedSystem {
+        ctx,
+        grid,
+        free,
+        exchange,
+    } = system;
     // обработка ошибок до распределённого решения, чтобы все ранги согласились
     let ready = nthreads > 0
         && x.len() == free.len()
@@ -179,7 +195,7 @@ pub fn jacobi(
     grid: &Grid,
     exchange: &mut StripExchange<'_>,
     free: &OwnedFree,
-    diagonal: &dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]>,
+    diagonal: ElementForce<'_>,
 ) -> ProjectResult<Vec<f64>> {
     let zeros = vec![0.0; free.owned_len()];
     let mut owned = vec![0.0; free.owned_len()];
@@ -300,16 +316,16 @@ pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> 
         report::emit(
             ctx,
             &mut output,
-            &report::line(
-                0,
-                0.0,
-                energy_start,
-                0.0,
-                0.0,
+            &report::line(&report::StepLine {
+                step: 0,
+                time: 0.0,
+                energy: energy_start,
+                work: 0.0,
+                loss: 0.0,
                 center_w,
                 residual,
                 iterations,
-            ),
+            }),
         )?;
     }
 
@@ -350,10 +366,10 @@ pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> 
         report::emit(
             ctx,
             &mut output,
-            &report::line(
-                motion.completed,
-                motion.time,
-                vibration::mechanical_energy(
+            &report::line(&report::StepLine {
+                step: motion.completed,
+                time: motion.time,
+                energy: vibration::mechanical_energy(
                     ctx,
                     grid,
                     &mut exchange,
@@ -366,8 +382,8 @@ pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> 
                 loss,
                 center_w,
                 residual,
-                info.iterations,
-            ),
+                iterations: info.iterations,
+            }),
         )?;
     }
 
@@ -542,10 +558,12 @@ mod tests {
         let mut workspace = PcgWorkspace::new(free.len());
         let mut exchange = StripExchange::new(&ctx, grid);
         let info = solve_owned(
-            &ctx,
-            grid,
-            &free,
-            &mut exchange,
+            &mut super::OwnedSystem {
+                ctx: &ctx,
+                grid,
+                free: &free,
+                exchange: &mut exchange,
+            },
             &operator,
             &prec,
             &mut x,
@@ -574,10 +592,12 @@ mod tests {
 
         assert!(
             solve_owned(
-                &ctx,
-                grid,
-                &free,
-                &mut exchange,
+                &mut super::OwnedSystem {
+                    ctx: &ctx,
+                    grid,
+                    free: &free,
+                    exchange: &mut exchange,
+                },
                 &operator,
                 &prec,
                 &mut [],
