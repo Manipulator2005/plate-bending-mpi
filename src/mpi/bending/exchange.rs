@@ -32,17 +32,6 @@ pub(super) fn local_slots(
         .collect()
 }
 
-/// Непрерывная копия выбранных мест. Стыковой столбец в локальном векторе не подряд.
-fn gather(local: &[f64], slots: &[usize]) -> Vec<f64> {
-    slots.iter().map(|&index| local[index]).collect()
-}
-
-fn accumulate(local: &mut [f64], slots: &[usize], values: &[f64]) {
-    for (&index, &value) in slots.iter().zip(values) {
-        local[index] += value;
-    }
-}
-
 /// Приём выставляется раньше отправки. Оба `WaitGuard` живут до конца области,
 /// поэтому ожидание начинается, когда оба запроса уже есть.
 fn exchange_buffers<T: Equivalence>(
@@ -172,7 +161,8 @@ impl Distribution {
             None => Vec::new(),
         };
 
-        let send = gather(local, &send_slots);
+        // Стыковой столбец в локальном векторе не подряд.
+        let send: Vec<f64> = send_slots.iter().map(|&index| local[index]).collect();
         exchange_buffers(
             ctx,
             self.from_left.as_ref().map(|left| left.rank),
@@ -226,7 +216,9 @@ impl Distribution {
             &local[owned_len..],
             RETURN_TAG,
         );
-        accumulate(local, &recv_slots, &recv);
+        for (&index, &value) in recv_slots.iter().zip(&recv) {
+            local[index] += value;
+        }
 
         Ok(())
     }

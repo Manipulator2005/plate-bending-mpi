@@ -12,6 +12,15 @@ use rayon::{ThreadPool, ThreadPoolBuilder};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Mutex, PoisonError};
 
+/// Процессоры потоков одного ранга. Номера процессоров сравнимы только
+/// при одинаковом `node`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RankCpus {
+    /// Отпечаток имени узла.
+    pub node: u64,
+    pub cpus: Vec<usize>,
+}
+
 /// Буферы кусков и пул потоков. Создаются один раз на все умножения.
 pub struct LocalWorkspace {
     /// Буфер куска, длина `owned.len() + halo.len()`.
@@ -23,7 +32,7 @@ pub struct LocalWorkspace {
     /// Поток `k` закреплён за своим процессором и всегда считает кусок `k`.
     /// `None`, если у ранга нет прямоугольников.
     pool: Option<ThreadPool>,
-    /// Логический процессор потока `k` по данным ОС (`sched_getcpu`).
+    /// Логический процессор потока `k` по данным ОС.
     cpus: Vec<usize>,
 }
 
@@ -33,11 +42,6 @@ impl LocalWorkspace {
         self.pool
             .as_ref()
             .map_or(0, ThreadPool::current_num_threads)
-    }
-
-    /// Логические процессоры, за которыми закреплены потоки кусков, по порядку кусков.
-    pub fn cpus(&self) -> &[usize] {
-        &self.cpus
     }
 
     /// cpus_over_ranks(ctx, width) -> Vec<RankCpus>
@@ -78,15 +82,6 @@ impl LocalWorkspace {
     }
 }
 
-/// Процессоры потоков одного ранга. Номера процессоров сравнимы только
-/// при одинаковом `node`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RankCpus {
-    /// Отпечаток имени узла.
-    pub node: u64,
-    pub cpus: Vec<usize>,
-}
-
 fn local_degrees(
     local_of_global: &[Option<usize>],
     local_len: usize,
@@ -112,6 +107,7 @@ fn local_degrees(
 }
 
 /// Столбцы прямоугольников ранга и поле `u`, из которого читаются их степени свободы.
+// Эта структура была выделена, чтобы удобнее передавать аргументы в функции.
 pub(super) struct ElementColumns<'a> {
     pub(super) elements: std::ops::Range<usize>,
     pub(super) grid: &'a Grid,
@@ -268,8 +264,12 @@ unsafe extern "C" {
     safe fn sched_getcpu() -> std::ffi::c_int;
 }
 
-/// Процессор по данным ОС. Перенос на новый процессор случается при возврате
-/// из системного вызова, поэтому номер спрашивается после уступки кванта.
+/// Номер процессора по данным ОС.
+///
+/// Закрепление только запрещает остальные процессоры: поток может ещё
+/// работать на старом. `yield_now` отдаёт системе остаток текущего кванта.
+/// Когда она возвращает поток к работе, он уже стоит на разрешённом
+/// процессоре, и только тогда спрашивается номер.
 fn observed_cpu() -> Option<usize> {
     for _ in 0..1000 {
         std::thread::yield_now();
