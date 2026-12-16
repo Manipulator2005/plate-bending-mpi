@@ -6,7 +6,7 @@
 //! на барьере, после круга время каждого участка берётся максимумом по рангам.
 //! В строку идёт медиана кругов в секундах на одно умножение, а также самый
 //! быстрый и самый медленный круг. Результат умножения сверяется
-//! с последовательным `bending_action` и `viscous_action` с допуском `1e-7`.
+//! с последовательным `bending_action` и `viscous_action` с допуском `1e-12`.
 //!
 //! Ранг 0 печатает строку CSV в stdout; `--header` печатает заголовок и выходит.
 //! Процессоры потоков всех рангов печатаются в stderr. Если два потока одного
@@ -28,7 +28,7 @@ use plate_bending::mpi::{
 const HEADER: &str = "operator,np,threads,cells,dofs,warmup,calls,repeats,\
 compute_s,exchange_s,sync_s,total_s,total_min_s,total_max_s,rel_difference";
 
-const TOLERANCE: f64 = 1e-7;
+const TOLERANCE: f64 = 1e-12;
 const FLEXURAL: f64 = 1.0;
 const NU: f64 = 0.3;
 const BENDING: Bending = Bending {

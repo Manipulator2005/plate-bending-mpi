@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="460" viewBox="0 0 920 460">
+<rect width="100%" height="100%" fill="white"/>
+<g font-family="DejaVu Sans, Liberation Sans, sans-serif" fill="#172033">
+<text x="460" y="22" font-size="15" font-weight="600" text-anchor="middle">K, N = 256</text>
+<text x="90.0" y="56.0" font-size="14" font-weight="600">16 ядер</text>
+<text font-size="13" text-anchor="middle" transform="translate(40.0,220.0) rotate(-90)">ускорение S</text>
+<text x="275.0" y="410.0" font-size="13" text-anchor="middle">ранги × потоки</text>
+<rect x="90.0" y="70.0" width="370.0" height="300.0" fill="#fbfbfb" stroke="#d0d5dd"/>
+<line x1="90.0" y1="370.0" x2="460.0" y2="370.0" stroke="#e6e8ec"/>
+<text x="82.0" y="374.0" font-size="12" text-anchor="end">0</text>
+<line x1="90.0" y1="295.0" x2="460.0" y2="295.0" stroke="#e6e8ec"/>
+<text x="82.0" y="299.0" font-size="12" text-anchor="end">7</text>
+<line x1="90.0" y1="220.0" x2="460.0" y2="220.0" stroke="#e6e8ec"/>
+<text x="82.0" y="224.0" font-size="12" text-anchor="end">14</text>
+<line x1="90.0" y1="145.0" x2="460.0" y2="145.0" stroke="#e6e8ec"/>
+<text x="82.0" y="149.0" font-size="12" text-anchor="end">21</text>
+<line x1="90.0" y1="70.0" x2="460.0" y2="70.0" stroke="#e6e8ec"/>
+<text x="82.0" y="74.0" font-size="12" text-anchor="end">28</text>
+<rect x="109.98" y="232.07443012200739" width="34.04" height="137.92556987799261" fill="#2166ac"/>
+<text x="127.0" y="248.07443012200739" font-size="12" text-anchor="middle" fill="white">12,9</text>
+<text x="127.0" y="388.0" font-size="12" text-anchor="middle">16×1</text>
+<rect x="183.98" y="232.8227702695229" width="34.04" height="137.1772297304771" fill="#2166ac"/>
+<text x="201.0" y="248.8227702695229" font-size="12" text-anchor="middle" fill="white">12,8</text>
+<text x="201.0" y="388.0" font-size="12" text-anchor="middle">8×2</text>
+<rect x="257.98" y="234.05062508834055" width="34.04" height="135.94937491165945" fill="#2166ac"/>
+<text x="275.0" y="250.05062508834055" font-size="12" text-anchor="middle" fill="white">12,7</text>
+<text x="275.0" y="388.0" font-size="12" text-anchor="middle">4×4</text>
+<rect x="331.98" y="236.99735792335755" width="34.04" height="133.00264207664245" fill="#2166ac"/>
+<text x="349.0" y="252.99735792335755" font-size="12" text-anchor="middle" fill="white">12,4</text>
+<text x="349.0" y="388.0" font-size="12" text-anchor="middle">2×8</text>
+<rect x="405.98" y="246.99037406362044" width="34.04" height="123.00962593637956" fill="#2166ac"/>
+<text x="423.0" y="262.99037406362044" font-size="12" text-anchor="middle" fill="white">11,5</text>
+<text x="423.0" y="388.0" font-size="12" text-anchor="middle">1×16</text>
+<text x="500.0" y="56.0" font-size="14" font-weight="600">32 ядер</text>
+<text x="685.0" y="410.0" font-size="13" text-anchor="middle">ранги × потоки</text>
+<rect x="500.0" y="70.0" width="370.0" height="300.0" fill="#fbfbfb" stroke="#d0d5dd"/>
+<line x1="500.0" y1="370.0" x2="870.0" y2="370.0" stroke="#e6e8ec"/>
+<text x="492.0" y="374.0" font-size="12" text-anchor="end">0</text>
+<line x1="500.0" y1="295.0" x2="870.0" y2="295.0" stroke="#e6e8ec"/>
+<text x="492.0" y="299.0" font-size="12" text-anchor="end">7</text>
+<line x1="500.0" y1="220.0" x2="870.0" y2="220.0" stroke="#e6e8ec"/>
+<text x="492.0" y="224.0" font-size="12" text-anchor="end">14</text>
+<line x1="500.0" y1="145.0" x2="870.0" y2="145.0" stroke="#e6e8ec"/>
+<text x="492.0" y="149.0" font-size="12" text-anchor="end">21</text>
+<line x1="500.0" y1="70.0" x2="870.0" y2="70.0" stroke="#e6e8ec"/>
+<text x="492.0" y="74.0" font-size="12" text-anchor="end">28</text>
+<rect x="524.975" y="101.04000035537013" width="42.550000000000004" height="268.9599996446299" fill="#2166ac"/>
+<text x="546.25" y="117.04000035537013" font-size="12" text-anchor="middle" fill="white">25,1</text>
+<text x="546.25" y="388.0" font-size="12" text-anchor="middle">32×1</text>
+<rect x="617.475" y="108.48584186984391" width="42.550000000000004" height="261.5141581301561" fill="#2166ac"/>
+<text x="638.75" y="124.48584186984391" font-size="12" text-anchor="middle" fill="white">24,4</text>
+<text x="638.75" y="388.0" font-size="12" text-anchor="middle">4×8</text>
+<rect x="709.975" y="128.35820868117366" width="42.550000000000004" height="241.64179131882634" fill="#2166ac"/>
+<text x="731.25" y="144.35820868117366" font-size="12" text-anchor="middle" fill="white">22,6</text>
+<text x="731.25" y="388.0" font-size="12" text-anchor="middle">2×16</text>
+<rect x="802.475" y="191.1155255162269" width="42.550000000000004" height="178.8844744837731" fill="#2166ac"/>
+<text x="823.75" y="207.1155255162269" font-size="12" text-anchor="middle" fill="white">16,7</text>
+<text x="823.75" y="388.0" font-size="12" text-anchor="middle">1×32</text>
+</g></svg>
