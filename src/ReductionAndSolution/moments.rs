@@ -3,6 +3,7 @@
 //! Модуль восстанавливает кривизну поля Богонера–Фокса–Шмита в точке
 //! элемента и переводит её в моменты `M_x`, `M_y` и `M_xy`.
 
+use crate::data::Bending;
 use crate::errors::ProjectError;
 use crate::errors::ProjectResult;
 
@@ -46,16 +47,10 @@ impl BFSbasis {
     ///
     /// `d` хранит 16 коэффициентов этого прямоугольника: углы
     /// \((0,0),\ (1,0),\ (1,1),\ (0,1)\), а внутри угла
-    /// \(w,\ w_x,\ w_y,\ w_{xy}\). `xi` и `eta` — эталонные
-    /// координаты точки.
-    pub fn second_derivatives(
-        &self,
-        d: &[f64],
-        hx: f64,
-        hy: f64,
-        xi: f64,
-        eta: f64,
-    ) -> ProjectResult<[f64; 3]> {
+    /// \(w,\ w_x,\ w_y,\ w_{xy}\). `point` — размеры прямоугольника
+    /// и эталонные координаты точки.
+    pub fn second_derivatives(&self, d: &[f64], point: ElementPoint) -> ProjectResult<[f64; 3]> {
+        let ElementPoint { hx, hy, xi, eta } = point;
         if d.len() != 16 {
             return Err(ProjectError::DimensionMismatch(
                 "second-derivative recovery expects 16 coefficients of one rectangle".into(),
@@ -108,18 +103,14 @@ impl BFSbasis {
         Ok([wxx, wyy, wxy])
     }
 
-    /// get_moments(d, hx, hy, xi, eta, flexural, nu) -> Result<\[f64; 3\], ProjectError>
+    /// get_moments(d, point, bending) -> Result<\[f64; 3\], ProjectError>
     ///
     /// Изгибающие моменты одного прямоугольника в эталонной точке.
     ///
     /// # Arguments
     /// - `d`: шестнадцать коэффициентов прямоугольника.
-    /// - `hx`: ширина элемента. Конечная и положительная.
-    /// - `hy`: высота элемента. Конечная и положительная.
-    /// - `xi`: эталонная координата вдоль `x`, от 0 до 1.
-    /// - `eta`: эталонная координата вдоль `y`, от 0 до 1.
-    /// - `flexural`: изгибная жёсткость `D`. Положительная.
-    /// - `nu`: коэффициент Пуассона. Лежит в `(-1, 1/2)`.
+    /// - `point`: размеры прямоугольника и эталонная точка.
+    /// - `bending`: изгибная жёсткость `D` и коэффициент Пуассона.
     ///
     /// # Description
     /// Вторые производные поля Богонера–Фокса–Шмита восстанавливаются
@@ -132,7 +123,8 @@ impl BFSbasis {
     ///
     /// # Example
     /// ```
-    /// use plate_bending::ReductionAndSolution::moments::BFSbasis;
+    /// use plate_bending::ReductionAndSolution::moments::{BFSbasis, ElementPoint};
+    /// use plate_bending::data::Bending;
     ///
     /// let basis = BFSbasis::new();
     /// let mut d = [0.0; 16];
@@ -141,33 +133,46 @@ impl BFSbasis {
     /// d[8] = 1.0;
     /// d[12] = 1.0;
     /// let moments = basis
-    ///     .get_moments(&d, 1.0, 1.0, 0.5, 0.5, 1.0, 0.3)
+    ///     .get_moments(
+    ///         &d,
+    ///         ElementPoint {
+    ///             hx: 1.0,
+    ///             hy: 1.0,
+    ///             xi: 0.5,
+    ///             eta: 0.5,
+    ///         },
+    ///         Bending {
+    ///             flexural: 1.0,
+    ///             nu: 0.3,
+    ///         },
+    ///     )
     ///     .unwrap();
     /// assert!(moments.iter().all(|value| value.abs() < 1e-10));
     /// ```
-    #[allow(clippy::too_many_arguments)]
     pub fn get_moments(
         &self,
         d: &[f64],
-        hx: f64,
-        hy: f64,
-        xi: f64,
-        eta: f64,
-        flexural: f64,
-        nu: f64,
+        point: ElementPoint,
+        bending: Bending,
     ) -> ProjectResult<[f64; 3]> {
-        if !flexural.is_finite() || flexural <= 0.0 || !(-1.0 < nu && nu < 0.5) {
-            return Err(ProjectError::InvalidArgs(
-                "flexural rigidity must be positive and Poisson ratio must lie in (-1, 1/2)".into(),
-            ));
-        }
-        let [wxx, wyy, wxy] = self.second_derivatives(d, hx, hy, xi, eta)?;
+        bending.check()?;
+        let [wxx, wyy, wxy] = self.second_derivatives(d, point)?;
         Ok([
-            -flexural * (wxx + nu * wyy),
-            -flexural * (nu * wxx + wyy),
-            -flexural * (1.0 - nu) * wxy,
+            -bending.flexural * (wxx + bending.nu * wyy),
+            -bending.flexural * (bending.nu * wxx + wyy),
+            -bending.flexural * (1.0 - bending.nu) * wxy,
         ])
     }
+}
+
+/// Размеры прямоугольника и эталонная точка внутри него.
+// Структура заводилась, чтобы удобнее передавать аргументы в функции.
+#[derive(Clone, Copy, Debug)]
+pub struct ElementPoint {
+    pub hx: f64,
+    pub hy: f64,
+    pub xi: f64,
+    pub eta: f64,
 }
 
 impl Default for BFSbasis {
@@ -178,7 +183,8 @@ impl Default for BFSbasis {
 
 #[cfg(test)]
 mod tests {
-    use super::BFSbasis;
+    use super::{BFSbasis, ElementPoint};
+    use crate::data::Bending;
 
     #[test]
     fn hermite_matches_the_end_conditions() {
@@ -203,7 +209,19 @@ mod tests {
             1.0, 2.0, 3.0, 4.0, 5.0, 2.0, 11.0, 4.0, 16.0, 6.0, 11.0, 4.0, 4.0, 6.0, 3.0, 4.0,
         ];
         let moments = BFSbasis::new()
-            .get_moments(&d, 2.0, 1.0, 0.25, 0.25, 1.0, 0.3)
+            .get_moments(
+                &d,
+                ElementPoint {
+                    hx: 2.0,
+                    hy: 1.0,
+                    xi: 0.25,
+                    eta: 0.25,
+                },
+                Bending {
+                    flexural: 1.0,
+                    nu: 0.3,
+                },
+            )
             .expect("bilinear field");
         let exact = [0.0, 0.0, -2.8];
         let scale = exact

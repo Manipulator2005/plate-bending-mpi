@@ -1,9 +1,10 @@
 //! Диагонали `K` и `C_b` на своих узлах ранга и обратная диагональ для PCG.
 
-use super::action::{Bending, LocalMultiply, check_bending_material};
+use super::action::LocalMultiply;
 use super::distribution::Distribution;
 use crate::BfsAndGeometry::bending::bending_element_diagonal;
 use crate::BfsAndGeometry::viscous::viscous_element_diagonal;
+use crate::data::Bending;
 use crate::errors::{ProjectError, ProjectResult};
 
 impl Distribution {
@@ -20,7 +21,7 @@ impl Distribution {
     ) -> ProjectResult<()> {
         self.distributed_action(
             multiply,
-            check_bending_material(bending),
+            bending.check(),
             bending_element_diagonal(bending.flexural, bending.nu),
         )
     }
@@ -37,7 +38,7 @@ impl Distribution {
     ) -> ProjectResult<()> {
         self.distributed_action(
             multiply,
-            check_bending_material(bending),
+            bending.check(),
             viscous_element_diagonal(eta, bending.flexural, bending.nu),
         )
     }

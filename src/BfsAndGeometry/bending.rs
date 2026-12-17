@@ -5,6 +5,7 @@
 
 use crate::BfsAndGeometry::bfs::{GAUSS_POINTS, GAUSS_WEIGHTS, basis_at};
 use crate::ReductionAndSolution::reduction::chunk_idx;
+use crate::data::Bending;
 use crate::errors::ProjectError;
 use crate::errors::ProjectResult;
 use crate::grid::Grid;
@@ -28,15 +29,6 @@ fn mul3(q: &[[f64; 3]; 3], b: &[f64; 3]) -> [f64; 3] {
 
 fn dot3(a: &[f64; 3], b: &[f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn check_material(flexural: f64, nu: f64) -> ProjectResult<()> {
-    if !flexural.is_finite() || flexural <= 0.0 || !(-1.0 < nu && nu < 0.5) {
-        return Err(ProjectError::InvalidArgs(
-            "Изгибная жёсткость должна быть положительной, а коэффициент Пуассона лежать в (−1, 1/2)".into(),
-        ));
-    }
-    Ok(())
 }
 
 /// bending_matrix(hx, hy, flexural, nu) -> Result<(LocalMatrix, \[f64; 16\]), ProjectError>
@@ -73,7 +65,7 @@ pub fn bending_matrix(
     flexural: f64,
     nu: f64,
 ) -> ProjectResult<(LocalMatrix, [f64; 16])> {
-    check_material(flexural, nu)?;
+    Bending { flexural, nu }.check()?;
     let q = material(flexural, nu);
     let mut k = [[0.0; 16]; 16];
     for (&xi, &wa) in GAUSS_POINTS.iter().zip(&GAUSS_WEIGHTS) {
@@ -235,7 +227,7 @@ pub fn bending_action(
     v: &mut [f64],
     nthreads: usize,
 ) -> ProjectResult<()> {
-    check_material(flexural, nu)?;
+    Bending { flexural, nu }.check()?;
     if u.len() != grid.n_dofs() {
         return Err(ProjectError::DimensionMismatch(format!(
             "bending action expects u of length {}, got {}",

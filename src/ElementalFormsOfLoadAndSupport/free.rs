@@ -8,21 +8,17 @@
 //! (свободные значения из `x`, закреплённые из `dc`). [`apply_k`] действует
 //! на этот полный вектор, а [`BoundaryMask::restrict`] оставляет только свободные компоненты.
 use crate::ElementalFormsOfLoadAndSupport::bc::BoundaryMask;
-use crate::ElementalFormsOfLoadAndSupport::operator::{apply_k, apply_k_diagonal};
-use crate::data::Patch;
+use crate::ElementalFormsOfLoadAndSupport::operator::{Stiffness, apply_k, apply_k_diagonal};
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
 
-/// apply_free(grid, d, nu, ks, pillow, mask, x_short, out, nthreads) -> Result<(), ProjectError>
+/// apply_free(grid, stiffness, mask, x_short, out, nthreads) -> Result<(), ProjectError>
 ///
 /// Применить жёсткость свободного блока `K_ff` к короткому вектору.
 ///
 /// # Arguments
 /// - `grid`: тензорная сетка.
-/// - `d`: изгибная жёсткость.
-/// - `nu`: коэффициент Пуассона.
-/// - `ks`: коэффициент подушки.
-/// - `pillow`: прямоугольник подушки.
+/// - `stiffness`: `D`, `ν` и подушка.
 /// - `mask`: разбиение шарнира на свободные и закреплённые номера.
 /// - `x_short`: неизвестные на `mask.free`, в этом порядке.
 /// - `out`: произведение `K_ff x_short`, той же длины, что `x_short`.
@@ -42,6 +38,7 @@ use crate::grid::Grid;
 /// ```
 /// use plate_bending::ElementalFormsOfLoadAndSupport::bc::hinge_mask;
 /// use plate_bending::ElementalFormsOfLoadAndSupport::free::apply_free;
+/// use plate_bending::ElementalFormsOfLoadAndSupport::operator::Stiffness;
 /// use plate_bending::data::Data;
 ///
 /// let data = Data::stage_one().unwrap();
@@ -50,10 +47,7 @@ use crate::grid::Grid;
 /// let mut y = vec![0.0; mask.free.len()];
 /// apply_free(
 ///     data.grid(),
-///     data.flexural(),
-///     data.nu(),
-///     data.ks(),
-///     data.pillow(),
+///     Stiffness::from_data(&data),
 ///     &mask,
 ///     &x,
 ///     &mut y,
@@ -62,13 +56,9 @@ use crate::grid::Grid;
 /// .unwrap();
 /// assert!(y.iter().all(|value| *value == 0.0));
 /// ```
-#[allow(clippy::too_many_arguments)]
 pub fn apply_free(
     grid: &Grid,
-    d: f64,
-    nu: f64,
-    ks: f64,
-    pillow: Patch,
+    stiffness: Stiffness,
     mask: &BoundaryMask,
     x_short: &[f64],
     out: &mut [f64],
@@ -96,7 +86,7 @@ pub fn apply_free(
     }
 
     let mut y_full = vec![0.0_f64; grid.n_dofs()];
-    apply_k(grid, d, nu, ks, pillow, &u_full, &mut y_full, nthreads)?;
+    apply_k(grid, stiffness, &u_full, &mut y_full, nthreads)?;
 
     for (i, &g) in mask.free.iter().enumerate() {
         out[i] = y_full[g];
@@ -117,13 +107,9 @@ pub fn apply_free(
 /// с точностью до машинного нуля. Ненулевой след на границе делает вычитание настоящим.
 ///
 /// Ошибка возвращается, если `f_full.len()` не равно `grid.n_dofs()`.
-#[allow(clippy::too_many_arguments)]
 pub fn reduced_rhs(
     grid: &Grid,
-    d: f64,
-    nu: f64,
-    ks: f64,
-    pillow: Patch,
+    stiffness: Stiffness,
     mask: &BoundaryMask,
     f_full: &[f64],
     nthreads: usize,
@@ -140,7 +126,7 @@ pub fn reduced_rhs(
     let u_full = mask.expand(&vec![0.0_f64; mask.free.len()])?;
 
     let mut k_dc = vec![0.0_f64; grid.n_dofs()];
-    apply_k(grid, d, nu, ks, pillow, &u_full, &mut k_dc, nthreads)?;
+    apply_k(grid, stiffness, &u_full, &mut k_dc, nthreads)?;
 
     // b_full = f_full − K_fc · dc
     let mut b_full = vec![0.0_f64; grid.n_dofs()];
@@ -158,15 +144,12 @@ pub fn reduced_rhs(
 /// Ошибка возвращается, если `diag_full.len()` не равно `grid.n_dofs()`.
 pub fn free_diagonal(
     grid: &Grid,
-    d: f64,
-    nu: f64,
-    ks: f64,
-    pillow: Patch,
+    stiffness: Stiffness,
     mask: &BoundaryMask,
     nthreads: usize,
 ) -> ProjectResult<Vec<f64>> {
     let mut diag_full = vec![0.0_f64; grid.n_dofs()];
-    apply_k_diagonal(grid, d, nu, ks, pillow, &mut diag_full, nthreads)?;
+    apply_k_diagonal(grid, stiffness, &mut diag_full, nthreads)?;
     mask.restrict(&diag_full)
 }
 
@@ -175,16 +158,14 @@ mod tests {
     use super::{apply_free, free_diagonal, reduced_rhs};
     use crate::ElementalFormsOfLoadAndSupport::bc::{BoundaryMask, hinge_mask};
     use crate::ElementalFormsOfLoadAndSupport::load::assemble_load;
+    use crate::ElementalFormsOfLoadAndSupport::operator::Stiffness;
     use crate::data::Data;
 
     fn op(data: &Data, mask: &BoundaryMask, x: &[f64]) -> Vec<f64> {
         let mut out = vec![0.0; mask.free.len()];
         apply_free(
             data.grid(),
-            data.flexural(),
-            data.nu(),
-            data.ks(),
-            data.pillow(),
+            Stiffness::from_data(data),
             mask,
             x,
             &mut out,
@@ -280,17 +261,7 @@ mod tests {
         let q_value = data.q();
         let mut f = vec![0.0_f64; grid.n_dofs()];
         assemble_load(grid, data.load(), move |_, _| q_value, &mut f).unwrap();
-        let b = reduced_rhs(
-            grid,
-            data.flexural(),
-            data.nu(),
-            data.ks(),
-            data.pillow(),
-            &mask,
-            &f,
-            1,
-        )
-        .unwrap();
+        let b = reduced_rhs(grid, Stiffness::from_data(&data), &mask, &f, 1).unwrap();
 
         for (i, &g) in mask.free.iter().enumerate() {
             assert!(
@@ -321,33 +292,13 @@ mod tests {
         let mut f = vec![0.0_f64; grid.n_dofs()];
         assemble_load(grid, data.load(), move |_, _| q_value, &mut f).unwrap();
 
-        let b = reduced_rhs(
-            grid,
-            data.flexural(),
-            data.nu(),
-            data.ks(),
-            data.pillow(),
-            &mask,
-            &f,
-            1,
-        )
-        .unwrap();
+        let b = reduced_rhs(grid, Stiffness::from_data(&data), &mask, &f, 1).unwrap();
 
         // Ручной расчёт: u_full = 0 на free, dc на fixed.
         let zero = vec![0.0_f64; mask.free.len()];
         let u_full = mask.expand(&zero).unwrap();
         let mut k_dc = vec![0.0_f64; grid.n_dofs()];
-        apply_k(
-            grid,
-            data.flexural(),
-            data.nu(),
-            data.ks(),
-            data.pillow(),
-            &u_full,
-            &mut k_dc,
-            1,
-        )
-        .unwrap();
+        apply_k(grid, Stiffness::from_data(&data), &u_full, &mut k_dc, 1).unwrap();
 
         for (i, &g) in mask.free.iter().enumerate() {
             let expected = f[g] - k_dc[g];
@@ -374,16 +325,7 @@ mod tests {
         let grid = data.grid();
         let mask = hinge_mask(grid);
 
-        let diag = free_diagonal(
-            grid,
-            data.flexural(),
-            data.nu(),
-            data.ks(),
-            data.pillow(),
-            &mask,
-            1,
-        )
-        .unwrap();
+        let diag = free_diagonal(grid, Stiffness::from_data(&data), &mask, 1).unwrap();
 
         assert_eq!(diag.len(), mask.free.len());
         for (i, &v) in diag.iter().enumerate() {
@@ -401,27 +343,10 @@ mod tests {
         let mask = hinge_mask(grid);
 
         let mut diag_full = vec![0.0_f64; grid.n_dofs()];
-        apply_k_diagonal(
-            grid,
-            data.flexural(),
-            data.nu(),
-            data.ks(),
-            data.pillow(),
-            &mut diag_full,
-            1,
-        )
-        .unwrap();
+        let stiffness = Stiffness::from_data(&data);
+        apply_k_diagonal(grid, stiffness, &mut diag_full, 1).unwrap();
 
-        let diag_free = free_diagonal(
-            grid,
-            data.flexural(),
-            data.nu(),
-            data.ks(),
-            data.pillow(),
-            &mask,
-            1,
-        )
-        .unwrap();
+        let diag_free = free_diagonal(grid, Stiffness::from_data(&data), &mask, 1).unwrap();
 
         for (i, &g) in mask.free.iter().enumerate() {
             assert!(
@@ -449,28 +374,8 @@ mod tests {
         assemble_load(grid, data.load(), move |_, _| 1.0, &mut f1).unwrap();
         assemble_load(grid, data.pillow(), move |_, _| 1.0, &mut f2).unwrap();
 
-        let b1 = reduced_rhs(
-            grid,
-            data.flexural(),
-            data.nu(),
-            data.ks(),
-            data.pillow(),
-            &mask,
-            &f1,
-            1,
-        )
-        .unwrap();
-        let b2 = reduced_rhs(
-            grid,
-            data.flexural(),
-            data.nu(),
-            data.ks(),
-            data.pillow(),
-            &mask,
-            &f2,
-            1,
-        )
-        .unwrap();
+        let b1 = reduced_rhs(grid, Stiffness::from_data(&data), &mask, &f1, 1).unwrap();
+        let b2 = reduced_rhs(grid, Stiffness::from_data(&data), &mask, &f2, 1).unwrap();
 
         // Пробные «решения»: произвольные короткие вектора.
         // В реальном тесте на взаимность нужен решатель; здесь мы
@@ -508,10 +413,7 @@ mod tests {
         assert!(
             apply_free(
                 grid,
-                data.flexural(),
-                data.nu(),
-                data.ks(),
-                data.pillow(),
+                Stiffness::from_data(&data),
                 &mask,
                 &x_ok,
                 &mut out_wrong,
@@ -521,18 +423,6 @@ mod tests {
         );
 
         let full_wrong = vec![0.0_f64; grid.n_dofs() + 1];
-        assert!(
-            reduced_rhs(
-                grid,
-                data.flexural(),
-                data.nu(),
-                data.ks(),
-                data.pillow(),
-                &mask,
-                &full_wrong,
-                1,
-            )
-            .is_err()
-        );
+        assert!(reduced_rhs(grid, Stiffness::from_data(&data), &mask, &full_wrong, 1,).is_err());
     }
 }

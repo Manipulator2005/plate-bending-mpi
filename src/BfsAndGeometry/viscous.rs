@@ -6,6 +6,7 @@
 
 use crate::BfsAndGeometry::bending::{LocalMatrix, assemble_elements, material};
 use crate::BfsAndGeometry::bfs::{GAUSS_POINTS, GAUSS_WEIGHTS, basis_at};
+use crate::data::Bending;
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
 
@@ -39,15 +40,6 @@ fn matvec3(q: &[[f64; 3]; 3], b: &[f64; 3]) -> [f64; 3] {
 
 fn dot3(a: &[f64; 3], b: &[f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn check_material(flexural: f64, nu: f64) -> ProjectResult<()> {
-    if !flexural.is_finite() || flexural <= 0.0 || !(-1.0 < nu && nu < 0.5) {
-        return Err(ProjectError::InvalidArgs(
-            "Изгибная жёсткость должна быть положительной, а коэффициент Пуассона лежать в (−1, 1/2)".into(),
-        ));
-    }
-    Ok(())
 }
 
 fn viscosity_at(eta: &impl Fn(f64, f64) -> f64, x: f64, y: f64) -> ProjectResult<f64> {
@@ -97,7 +89,7 @@ pub fn viscous_matrix(
     flexural: f64,
     nu: f64,
 ) -> ProjectResult<(LocalMatrix, [f64; 16])> {
-    check_material(flexural, nu)?;
+    Bending { flexural, nu }.check()?;
     let Rectangle { x0, y0, hx, hy } = rectangle;
     let q_matrix = material(flexural, nu);
     let mut k = [[0.0; 16]; 16];
@@ -159,7 +151,7 @@ pub fn element_viscous_action(
     nu: f64,
     u: &[f64; 16],
 ) -> ProjectResult<[f64; 16]> {
-    check_material(flexural, nu)?;
+    Bending { flexural, nu }.check()?;
     let Rectangle { x0, y0, hx, hy } = rectangle;
     let q_matrix = material(flexural, nu);
     let mut force = [0.0; 16];
@@ -227,7 +219,7 @@ pub fn viscous_action(
     v: &mut [f64],
     nthreads: usize,
 ) -> ProjectResult<()> {
-    check_material(flexural, nu)?;
+    Bending { flexural, nu }.check()?;
     if u.len() != grid.n_dofs() {
         return Err(ProjectError::DimensionMismatch(format!(
             "Вязкое действие ожидает вектор u длины {}, а получило {}",

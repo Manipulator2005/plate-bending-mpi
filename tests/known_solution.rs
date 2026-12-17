@@ -9,9 +9,11 @@ use plate_bending::BfsAndGeometry::bfs::{GAUSS_POINTS, GAUSS_WEIGHTS, basis_at};
 use plate_bending::ElementalFormsOfLoadAndSupport::bc::hinge_mask;
 use plate_bending::ElementalFormsOfLoadAndSupport::free::{apply_free, free_diagonal, reduced_rhs};
 use plate_bending::ElementalFormsOfLoadAndSupport::load::assemble_load;
-use plate_bending::ReductionAndSolution::moments::BFSbasis;
+use plate_bending::ElementalFormsOfLoadAndSupport::operator::Stiffness;
+use plate_bending::ReductionAndSolution::moments::{BFSbasis, ElementPoint};
 use plate_bending::ReductionAndSolution::pcg::pcg_solve;
-use plate_bending::data::Data;
+use plate_bending::data::Bending;
+use plate_bending::data::{Data, ProblemParameters};
 use plate_bending::grid::Grid;
 
 const D: f64 = 1.3;
@@ -51,15 +53,31 @@ fn lines(length: f64, n: usize) -> Vec<f64> {
 fn solve_on_uniform_mesh(n: usize, nthreads: usize) -> Errors {
     let grid = Grid::new(&lines(LX, n), &lines(LY, n)).unwrap();
     let whole = [0.0, LX, 0.0, LY];
-    let data = Data::new(grid, D, NU, 1.0, whole, 0.0, whole, 1.0, |_, _| 0.0).unwrap();
+    let data = Data::new(
+        grid,
+        ProblemParameters {
+            bending: Bending {
+                flexural: D,
+                nu: NU,
+            },
+            density: 1.0,
+            pillow: whole,
+            ks: 0.0,
+            load: whole,
+            q: 1.0,
+        },
+        |_, _| 0.0,
+    )
+    .unwrap();
     let grid = data.grid();
-    let (pillow, patch) = (data.pillow(), data.load());
+    let patch = data.load();
+    let stiffness = Stiffness::from_data(&data);
 
     let mask = hinge_mask(grid);
     let mut f_full = vec![0.0; grid.n_dofs()];
     assemble_load(grid, patch, load, &mut f_full).unwrap();
-    let rhs = reduced_rhs(grid, D, NU, 0.0, pillow, &mask, &f_full, nthreads).unwrap();
-    let diag = free_diagonal(grid, D, NU, 0.0, pillow, &mask, nthreads).unwrap();
+    let rhs = reduced_rhs(grid, stiffness, &mask, &f_full, nthreads).unwrap();
+    let diag = free_diagonal(grid, stiffness, &mask, nthreads).unwrap();
 
     let mut x = vec![0.0; mask.free.len()];
     pcg_solve(
@@ -69,7 +87,7 @@ fn solve_on_uniform_mesh(n: usize, nthreads: usize) -> Errors {
             }
             Ok(())
         },
-        &|v, out| apply_free(grid, D, NU, 0.0, pillow, &mask, v, out, nthreads),
+        &|v, out| apply_free(grid, stiffness, &mask, v, out, nthreads),
         &mut x,
         &rhs,
         nthreads,
@@ -98,7 +116,19 @@ fn solve_on_uniform_mesh(n: usize, nthreads: usize) -> Errors {
             }
 
             let got = moments
-                .get_moments(&local, hx, hy, 0.5, 0.5, D, NU)
+                .get_moments(
+                    &local,
+                    ElementPoint {
+                        hx,
+                        hy,
+                        xi: 0.5,
+                        eta: 0.5,
+                    },
+                    Bending {
+                        flexural: D,
+                        nu: NU,
+                    },
+                )
                 .unwrap();
             let want = exact_moments(x0 + 0.5 * hx, y0 + 0.5 * hy);
             for (g, w) in got.iter().zip(&want) {

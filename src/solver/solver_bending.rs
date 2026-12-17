@@ -8,8 +8,9 @@ use std::time::Instant;
 use crate::ElementalFormsOfLoadAndSupport::bc::hinge_mask;
 use crate::ElementalFormsOfLoadAndSupport::free::{apply_free, free_diagonal, reduced_rhs};
 use crate::ElementalFormsOfLoadAndSupport::load::assemble_load;
+use crate::ElementalFormsOfLoadAndSupport::operator::Stiffness;
 use crate::ElementalFormsOfLoadAndSupport::reactions::reactions;
-use crate::ReductionAndSolution::moments::BFSbasis;
+use crate::ReductionAndSolution::moments::{BFSbasis, ElementPoint};
 use crate::ReductionAndSolution::pcg::pcg_solve;
 use crate::ReductionAndSolution::reduction::norm;
 use crate::data::Data;
@@ -71,18 +72,15 @@ pub fn solve(data: &Data, nthreads: usize) -> ProjectResult<Solution> {
     let started = Instant::now();
     let grid = data.grid();
     let mask = hinge_mask(grid);
-    let flexural = data.flexural();
-    let nu = data.nu();
-    let ks = data.ks();
-    let pillow = data.pillow();
+    let stiffness = Stiffness::from_data(data);
 
     let mut f_full = vec![0.0; grid.n_dofs()];
     let q = data.q();
     // q is a scalar here, not a function
     assemble_load(grid, data.load(), move |_, _| q, &mut f_full)?;
 
-    let rhs = reduced_rhs(grid, flexural, nu, ks, pillow, &mask, &f_full, nthreads)?;
-    let diag = free_diagonal(grid, flexural, nu, ks, pillow, &mask, nthreads)?;
+    let rhs = reduced_rhs(grid, stiffness, &mask, &f_full, nthreads)?;
+    let diag = free_diagonal(grid, stiffness, &mask, nthreads)?;
     if diag.iter().any(|value| !value.is_finite() || *value <= 0.0) {
         return Err(ProjectError::Numerical(
             "Diagonal on free degrees of freedom must be positive".into(),
@@ -97,27 +95,14 @@ pub fn solve(data: &Data, nthreads: usize) -> ProjectResult<Solution> {
             }
             Ok(())
         },
-        &|x_short, y_short| {
-            apply_free(
-                grid, flexural, nu, ks, pillow, &mask, x_short, y_short, nthreads,
-            )
-        },
+        &|x_short, y_short| apply_free(grid, stiffness, &mask, x_short, y_short, nthreads),
         &mut x,
         &rhs,
         nthreads,
     )?;
 
     let displacement = mask.expand(&x)?;
-    let reactions = reactions(
-        grid,
-        flexural,
-        nu,
-        ks,
-        pillow,
-        &displacement,
-        &f_full,
-        nthreads,
-    )?;
+    let reactions = reactions(grid, stiffness, &displacement, &f_full, nthreads)?;
     let free_residual: Vec<f64> = mask.free.iter().map(|&index| reactions[index]).collect();
     let residual = norm(&free_residual, nthreads)?;
     let moments = element_moments(data, &displacement)?;
@@ -146,12 +131,13 @@ fn element_moments(data: &Data, displacement: &[f64]) -> ProjectResult<Vec<[f64;
             }
             moments.push(basis.get_moments(
                 &local,
-                grid.h_xi(i)?,
-                grid.h_yi(j)?,
-                0.5,
-                0.5,
-                data.flexural(),
-                data.nu(),
+                ElementPoint {
+                    hx: grid.h_xi(i)?,
+                    hy: grid.h_yi(j)?,
+                    xi: 0.5,
+                    eta: 0.5,
+                },
+                data.bending(),
             )?);
         }
     }

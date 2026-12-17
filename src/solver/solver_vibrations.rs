@@ -12,7 +12,8 @@ use crate::DistributedOperatorsAndCheckpoint::distributed_operator::{
     ElementForce, StripExchange, ranks_agree,
 };
 use crate::DistributedOperatorsAndCheckpoint::{
-    OwnedFree, PcgWorkspace, pcg_solve as distributed_pcg_solve, read_checkpoint, write_checkpoint,
+    CheckpointRecord, OwnedFree, PcgWorkspace, pcg_solve as distributed_pcg_solve, read_checkpoint,
+    write_checkpoint,
 };
 use crate::ElementalFormsOfLoadAndSupport::bc::hinge_mask;
 use crate::ReductionAndSolution::pcg::{LinearAction, PcgInfo};
@@ -22,19 +23,19 @@ use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
 use crate::io::load_input;
 use crate::mpi::{Context, FileMode, with_file};
-use crate::tmp::newmark::{self, SystemFactors};
+use crate::tmp::newmark;
 use crate::tmp::vibration;
 
 /// Постановка системы на свободных неизвестных одного ранга.
-pub struct OwnedSystem<'a, 'b, 'c, 'd, 'e> {
+pub struct OwnedSystem<'a, 'e> {
     /// Среда MPI. Все ранги входят в вызов вместе.
     pub ctx: &'a Context,
     /// Тензорная сетка.
-    pub grid: &'b Grid,
+    pub grid: &'a Grid,
     /// Свободные номера этого ранга.
-    pub free: &'c OwnedFree,
+    pub free: &'a OwnedFree,
     /// Обмен стыка и его буферы. Создаётся один раз на расчёт.
-    pub exchange: &'d mut StripExchange<'e>,
+    pub exchange: &'a mut StripExchange<'e>,
 }
 
 /// solve_owned(system, operator, prec, x, b, workspace, nthreads) -> Result<PcgInfo, ProjectError>
@@ -106,7 +107,7 @@ pub struct OwnedSystem<'a, 'b, 'c, 'd, 'e> {
 /// assert!(x.iter().all(|value| *value == 0.0));
 /// ```
 pub fn solve_owned(
-    system: &mut OwnedSystem<'_, '_, '_, '_, '_>,
+    system: &mut OwnedSystem<'_, '_>,
     operator: ElementForce<'_>,
     prec: LinearAction<'_>,
     x: &mut [f64],
@@ -219,6 +220,27 @@ struct Motion {
     time: f64,
 }
 
+impl Motion {
+    fn view(&mut self) -> newmark::MotionView<'_> {
+        newmark::MotionView {
+            d: &mut self.d,
+            v: &mut self.v,
+            a: &mut self.a,
+        }
+    }
+
+    fn record(&self, tau: f64) -> CheckpointRecord<'_> {
+        CheckpointRecord {
+            completed_steps: self.completed,
+            tau,
+            time: self.time,
+            deflection: &self.d,
+            velocity: &self.v,
+            acceleration: &self.a,
+        }
+    }
+}
+
 /// Продвинуть колебания. Снаружи этот вход закрыт: его выбирает [`crate::run`].
 pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> {
     let input = load_input(&config.input_path)?;
@@ -247,11 +269,7 @@ pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> 
         ));
     }
 
-    let mass = SystemFactors {
-        mass: 1.0,
-        damping: 0.0,
-        stiffness: 0.0,
-    };
+    let mass = newmark::mass();
     let step = newmark::system_factors(config.tau)?;
     let mass_diag = jacobi(ctx, grid, &mut exchange, &free, &|grid, i, j, values| {
         newmark::diagonal_of(&data, mass, grid, i, j, values)
@@ -259,58 +277,33 @@ pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> 
     let step_diag = jacobi(ctx, grid, &mut exchange, &free, &|grid, i, j, values| {
         newmark::diagonal_of(&data, step, grid, i, j, values)
     })?;
-    let mut workspace = PcgWorkspace::new(free.len());
-    let mut short_x = vec![0.0; free.len()];
-    let mut short_b = vec![0.0; free.len()];
-    let mut zeros = vec![0.0; n];
-    let mut load_now = vec![0.0; n];
-    let mut load_next = vec![0.0; n];
-    let mut stiff = vec![0.0; n];
-    let mut damp = vec![0.0; n];
-    let mut previous_v = vec![0.0; n];
+    let step_system = newmark::StepSystem::new(config.tau, &step_diag)?;
+    let mut workspace = newmark::StepWorkspace::new(free.len(), n);
+    let mut plate = newmark::PlateStrip {
+        system: OwnedSystem {
+            ctx,
+            grid,
+            free: &free,
+            exchange: &mut exchange,
+        },
+        data: &data,
+        nthreads: config.threads,
+    };
 
     let mut residual = 0.0;
     let mut iterations = 0usize;
     if !config.resume {
-        newmark::load_into(
-            ctx,
-            grid,
-            &mut exchange,
-            &data,
-            data.q(),
-            &mut zeros,
-            &mut load_now,
-        )?;
-        free.restrict_into(&load_now, &mut short_b)?;
-        let info = newmark::solve_linear(
-            ctx,
-            grid,
-            &free,
-            &mut exchange,
-            &data,
-            mass,
-            &mass_diag,
-            &mut short_x,
-            &short_b,
-            &mut workspace,
-            config.threads,
-        )?;
-        free.expand_into(&short_x, &mut motion.a)?;
+        plate.load_into(data.q(), &mut workspace.zeros, &mut workspace.load_now)?;
+        free.restrict_into(&workspace.load_now, &mut workspace.short_b)?;
+        let info = newmark::solve_linear(&mut plate, mass, &mass_diag, &mut workspace)?;
+        free.expand_into(&workspace.short_x, &mut motion.a)?;
         residual = info.residual;
         iterations = info.iterations;
     }
 
     let mut work = 0.0;
     let mut loss = 0.0;
-    let energy_start = vibration::mechanical_energy(
-        ctx,
-        grid,
-        &mut exchange,
-        &data,
-        &motion.v,
-        &motion.d,
-        &mut stiff,
-    )?;
+    let energy_start = plate.energy(&motion.v, &motion.d, &mut workspace.stiff)?;
     let mut center_w = report::center_deflection(ctx, grid, &motion.d);
     if !config.resume {
         report::emit(
@@ -332,30 +325,13 @@ pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> 
     let mut taken = 0u64;
     while motion.completed < total && config.steps.is_none_or(|limit| taken < limit) {
         let info = newmark::step(
-            ctx,
-            grid,
-            &mut exchange,
-            &free,
-            &data,
-            config.tau,
+            &mut plate,
             motion.time,
-            step,
-            &step_diag,
-            &mut motion.d,
-            &mut motion.v,
-            &mut motion.a,
+            step_system,
+            &mut motion.view(),
             &mut workspace,
-            &mut short_x,
-            &mut short_b,
-            &mut zeros,
-            &mut load_now,
-            &mut load_next,
-            &mut stiff,
-            &mut damp,
-            &mut previous_v,
             &mut work,
             &mut loss,
-            config.threads,
         )?;
         motion.completed += 1;
         // Время — число шагов на шаг, а не сумма: сумма копит округление.
@@ -369,15 +345,7 @@ pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> 
             &report::line(&report::StepLine {
                 step: motion.completed,
                 time: motion.time,
-                energy: vibration::mechanical_energy(
-                    ctx,
-                    grid,
-                    &mut exchange,
-                    &data,
-                    &motion.v,
-                    &motion.d,
-                    &mut stiff,
-                )?,
+                energy: plate.energy(&motion.v, &motion.d, &mut workspace.stiff)?,
                 work,
                 loss,
                 center_w,
@@ -387,15 +355,7 @@ pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> 
         )?;
     }
 
-    let energy_end = vibration::mechanical_energy(
-        ctx,
-        grid,
-        &mut exchange,
-        &data,
-        &motion.v,
-        &motion.d,
-        &mut stiff,
-    )?;
+    let energy_end = plate.energy(&motion.v, &motion.d, &mut workspace.stiff)?;
     report::emit(
         ctx,
         &mut output,
@@ -403,17 +363,7 @@ pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> 
     )?;
     if let Some(path) = &config.checkpoint {
         with_file(ctx, path, FileMode::Write, |file| {
-            write_checkpoint(
-                ctx,
-                file,
-                &data,
-                motion.completed,
-                config.tau,
-                motion.time,
-                &motion.d,
-                &motion.v,
-                &motion.a,
-            )
+            write_checkpoint(ctx, file, &data, motion.record(config.tau))
         })?;
     }
     Ok(Segment {

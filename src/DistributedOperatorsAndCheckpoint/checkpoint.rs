@@ -44,7 +44,19 @@ pub struct CheckpointState {
     pub acceleration: Vec<f64>,
 }
 
-/// write_checkpoint(ctx, file, data, completed_steps, tau, time, deflection, velocity, acceleration) -> Result<(), ProjectError>
+/// Шаг, время и три поля, которые пишутся в контрольную точку.
+// Структура заводилась, чтобы удобнее передавать аргументы в функции.
+#[derive(Clone, Copy)]
+pub struct CheckpointRecord<'a> {
+    pub completed_steps: u64,
+    pub tau: f64,
+    pub time: f64,
+    pub deflection: &'a [f64],
+    pub velocity: &'a [f64],
+    pub acceleration: &'a [f64],
+}
+
+/// write_checkpoint(ctx, file, data, record) -> Result<(), ProjectError>
 ///
 /// Записать заголовок и три поля. Все ранги вызывают функцию в одном порядке.
 ///
@@ -52,10 +64,9 @@ pub struct CheckpointState {
 /// - `ctx`: среда MPI.
 /// - `file`: коллективный файл, открытый на запись.
 /// - `data`: постановка. Её сумма пишется в заголовок.
-/// - `completed_steps`: число уже сделанных шагов.
-/// - `tau`: шаг по времени. Конечный и положительный, один на всех рангах.
-/// - `time`: время после этих шагов. Конечное и неотрицательное.
-/// - `deflection`, `velocity`, `acceleration`: куски полосы этого ранга.
+/// - `record`: число шагов, `tau`, время и куски `d`, `v`, `a` этого ранга.
+///   Шаг конечный и положительный, время конечное и неотрицательное. Оба числа
+///   и число шагов одинаковы на всех рангах.
 ///
 /// # Description
 /// Сначала все ранги сверяют длины, конечность чисел и одинаковость
@@ -70,7 +81,7 @@ pub struct CheckpointState {
 /// # Example
 /// ```
 /// use plate_bending::DistributedOperatorsAndCheckpoint::{
-///     read_checkpoint, write_checkpoint,
+///     CheckpointRecord, read_checkpoint, write_checkpoint,
 /// };
 /// use plate_bending::data::Data;
 /// use plate_bending::mpi::{FileMode, with_file};
@@ -82,7 +93,20 @@ pub struct CheckpointState {
 /// let (d, v, a) = (vec![0.0; n], vec![0.0; n], vec![0.0; n]);
 /// let path = std::env::temp_dir().join(format!("plate-checkpoint-doc-{}", std::process::id()));
 /// with_file(&ctx, &path, FileMode::Write, |file| {
-///     write_checkpoint(&ctx, file, &data, 0, 0.01, 0.0, &d, &v, &a).unwrap();
+///     write_checkpoint(
+///         &ctx,
+///         file,
+///         &data,
+///         CheckpointRecord {
+///             completed_steps: 0,
+///             tau: 0.01,
+///             time: 0.0,
+///             deflection: &d,
+///             velocity: &v,
+///             acceleration: &a,
+///         },
+///     )
+///     .unwrap();
 /// });
 /// let state = with_file(&ctx, &path, FileMode::Read, |file| {
 ///     read_checkpoint(&ctx, file, &data).unwrap()
@@ -91,18 +115,20 @@ pub struct CheckpointState {
 /// assert_eq!(state.header.completed_steps, 0);
 /// assert_eq!(state.deflection, d);
 /// ```
-#[allow(clippy::too_many_arguments)]
 pub fn write_checkpoint(
     ctx: &Context,
     file: &mut FileSession<'_>,
     data: &Data,
-    completed_steps: u64,
-    tau: f64,
-    time: f64,
-    deflection: &[f64],
-    velocity: &[f64],
-    acceleration: &[f64],
+    record: CheckpointRecord<'_>,
 ) -> ProjectResult<()> {
+    let CheckpointRecord {
+        completed_steps,
+        tau,
+        time,
+        deflection,
+        velocity,
+        acceleration,
+    } = record;
     let grid = data.grid();
     let fields = [deflection, velocity, acceleration];
     // Сначала узлы, потом поля, потом шаг. Сумма используется, только когда все три приняты.

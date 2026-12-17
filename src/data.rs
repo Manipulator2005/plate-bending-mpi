@@ -10,6 +10,27 @@ use crate::errors::ProjectError;
 use crate::errors::ProjectResult;
 use crate::grid::Grid;
 
+/// Изгибная жёсткость `D` и коэффициент Пуассона.
+// Структура заводилась, чтобы удобнее передавать аргументы в функции.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bending {
+    pub flexural: f64,
+    pub nu: f64,
+}
+
+impl Bending {
+    /// Отвергнуть неконечную или неположительную `D` и `ν` вне `(-1, 1/2)`.
+    pub fn check(self) -> ProjectResult<()> {
+        if !self.flexural.is_finite() || self.flexural <= 0.0 || !(-1.0 < self.nu && self.nu < 0.5)
+        {
+            return Err(ProjectError::InvalidArgs(
+                "изгибная жёсткость D должна быть конечной и положительной, а коэффициент Пуассона лежать в (-1, 1/2)".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Прямоугольник, края которого лежат на линиях сетки.
 #[derive(Debug, Clone, Copy)]
 pub struct Patch {
@@ -60,13 +81,27 @@ impl Patch {
     }
 }
 
+/// Числа постановки: материал, подушка и нагрузка.
+///
+/// Площадки заданы краями `x0 x1 y0 y1`, а не [`Patch`]: `Patch` создаётся
+/// только в [`Data::new`] после проверки краёв по линиям сетки.
+// Структура заводилась, чтобы удобнее передавать аргументы в функции.
+#[derive(Clone, Copy, Debug)]
+pub struct ProblemParameters {
+    pub bending: Bending,
+    pub density: f64,
+    pub pillow: [f64; 4],
+    pub ks: f64,
+    pub load: [f64; 4],
+    pub q: f64,
+}
+
 /// Статическая задача: сетка, материал, подушка и поперечная нагрузка.
 #[derive(Clone)]
 pub struct Data {
     grid: Grid,
-    /// Изгибная жёсткость \(D\).
-    flexural: f64,
-    nu: f64,
+    /// Изгибная жёсткость \(D\) и коэффициент Пуассона.
+    bending: Bending,
     /// Поверхностная плотность \(\rho h\). В статическом решении не используется.
     density: f64,
     pillow: Patch,
@@ -78,19 +113,15 @@ pub struct Data {
 }
 
 impl Data {
-    /// Data::new(grid, flexural, nu, density, pillow, ks, load, q, eta) -> Result<Data, ProjectError>
+    /// Data::new(grid, parameters, eta) -> Result<Data, ProjectError>
     ///
     /// Проверенная статическая постановка.
     ///
     /// # Arguments
     /// - `grid`: тензорная сетка. Линии начинаются в нуле и возрастают.
-    /// - `flexural`: изгибная жёсткость `D`. Должна быть положительной.
-    /// - `nu`: коэффициент Пуассона. Должен лежать в `(-1, 1/2)`.
-    /// - `density`: поверхностная плотность `rho h`. Должна быть положительной.
-    /// - `pillow`: края `x0 x1 y0 y1` подушки, на линиях сетки.
-    /// - `ks`: коэффициент подушки. Конечный и неотрицательный.
-    /// - `load`: края площадки нагрузки, на линиях сетки.
-    /// - `q`: постоянное давление. Должно быть конечным.
+    /// - `parameters`: `D`, `ν`, плотность, подушка, `k_s`, площадка нагрузки и `q`.
+    ///   `D` положительна, `ν` лежит в `(-1, 1/2)`, плотность положительна,
+    ///   края площадок лежат на линиях сетки, `k_s` конечен и неотрицателен, `q` конечно.
     /// - `eta`: вязкость изгиба \(\eta(x,y)\). В каждом узле конечная и неотрицательная.
     ///
     /// # Description
@@ -104,41 +135,42 @@ impl Data {
     ///
     /// # Example
     /// ```
-    /// use plate_bending::data::Data;
+    /// use plate_bending::data::{Bending, Data, ProblemParameters};
     /// use plate_bending::grid::Grid;
     ///
     /// let grid = Grid::new(&[0.0, 1.0], &[0.0, 1.0]).unwrap();
     /// let data = Data::new(
     ///     grid,
-    ///     1.0,
-    ///     0.3,
-    ///     1.0,
-    ///     [0.0, 1.0, 0.0, 1.0],
-    ///     0.0,
-    ///     [0.0, 1.0, 0.0, 1.0],
-    ///     1.0,
+    ///     ProblemParameters {
+    ///         bending: Bending {
+    ///             flexural: 1.0,
+    ///             nu: 0.3,
+    ///         },
+    ///         density: 1.0,
+    ///         pillow: [0.0, 1.0, 0.0, 1.0],
+    ///         ks: 0.0,
+    ///         load: [0.0, 1.0, 0.0, 1.0],
+    ///         q: 1.0,
+    ///     },
     ///     |_, _| 0.0,
     /// )
     /// .unwrap();
     /// assert_eq!(data.q(), 1.0);
     /// ```
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         grid: Grid,
-        flexural: f64,
-        nu: f64,
-        density: f64,
-        pillow: [f64; 4],
-        ks: f64,
-        load: [f64; 4],
-        q: f64,
+        parameters: ProblemParameters,
         eta: impl Fn(f64, f64) -> f64 + Send + Sync + 'static,
     ) -> ProjectResult<Self> {
-        if !flexural.is_finite() || flexural <= 0.0 || !(-1.0 < nu && nu < 0.5) {
-            return Err(ProjectError::InvalidArgs(
-                "flexural rigidity must be positive and Poisson ratio must lie in (-1, 1/2)".into(),
-            ));
-        }
+        let ProblemParameters {
+            bending,
+            density,
+            pillow,
+            ks,
+            load,
+            q,
+        } = parameters;
+        bending.check()?;
         if !density.is_finite() || density <= 0.0 {
             return Err(ProjectError::InvalidArgs(
                 "surface density must be finite and positive".into(),
@@ -159,8 +191,7 @@ impl Data {
         let load = Patch::aligned(&grid, load[0], load[1], load[2], load[3])?;
         Ok(Self {
             grid,
-            flexural,
-            nu,
+            bending,
             density,
             pillow,
             ks,
@@ -175,13 +206,17 @@ impl Data {
         let grid = Grid::new(&[0.0, 0.2, 0.5, 0.8, 1.0], &[0.0, 0.25, 0.5, 0.75, 1.0])?;
         Self::new(
             grid,
-            1.0,
-            0.3,
-            1.0,
-            [0.2, 0.8, 0.25, 0.75],
-            10.0,
-            [0.2, 0.5, 0.5, 0.75],
-            1.0,
+            ProblemParameters {
+                bending: Bending {
+                    flexural: 1.0,
+                    nu: 0.3,
+                },
+                density: 1.0,
+                pillow: [0.2, 0.8, 0.25, 0.75],
+                ks: 10.0,
+                load: [0.2, 0.5, 0.5, 0.75],
+                q: 1.0,
+            },
             |_, _| 0.0,
         )
     }
@@ -191,14 +226,19 @@ impl Data {
         &self.grid
     }
 
+    /// Изгибная жёсткость и коэффициент Пуассона постановки.
+    pub fn bending(&self) -> Bending {
+        self.bending
+    }
+
     /// Изгибная жёсткость постановки.
     pub fn flexural(&self) -> f64 {
-        self.flexural
+        self.bending.flexural
     }
 
     /// Коэффициент Пуассона постановки.
     pub fn nu(&self) -> f64 {
-        self.nu
+        self.bending.nu
     }
 
     /// Поверхностная плотность постановки.
@@ -224,6 +264,23 @@ impl Data {
     /// Постоянная нагрузка.
     pub fn q(&self) -> f64 {
         self.q
+    }
+
+    /// Числа постановки без сетки и вязкости.
+    pub fn parameters(&self) -> ProblemParameters {
+        ProblemParameters {
+            bending: self.bending,
+            density: self.density,
+            pillow: [
+                self.pillow.x0,
+                self.pillow.x1,
+                self.pillow.y0,
+                self.pillow.y1,
+            ],
+            ks: self.ks,
+            load: [self.load.x0, self.load.x1, self.load.y0, self.load.y1],
+            q: self.q,
+        }
     }
 
     /// Вязкость изгиба \(\eta(x,y)\) в точке пластины.
@@ -267,13 +324,17 @@ impl Data {
         let previous_eta = Arc::clone(&self.eta);
         Self::new(
             grid,
-            self.flexural / d0,
-            self.nu,
-            self.density / m0,
-            divide_patch(self.pillow, l0),
-            self.ks / k0,
-            divide_patch(self.load, l0),
-            self.q / q0,
+            ProblemParameters {
+                bending: Bending {
+                    flexural: self.bending.flexural / d0,
+                    nu: self.bending.nu,
+                },
+                density: self.density / m0,
+                pillow: divide_patch(self.pillow, l0),
+                ks: self.ks / k0,
+                load: divide_patch(self.load, l0),
+                q: self.q / q0,
+            },
             move |x, y| previous_eta(x * l0, y * l0) / t0,
         )
     }
@@ -299,8 +360,7 @@ impl fmt::Debug for Data {
         formatter
             .debug_struct("Data")
             .field("grid", &self.grid)
-            .field("flexural", &self.flexural)
-            .field("nu", &self.nu)
+            .field("bending", &self.bending)
             .field("density", &self.density)
             .field("pillow", &self.pillow)
             .field("ks", &self.ks)
@@ -346,7 +406,7 @@ pub fn element_inside(grid: &Grid, patch: Patch, i: usize, j: usize) -> ProjectR
 
 #[cfg(test)]
 mod tests {
-    use super::Data;
+    use super::{Bending, Data, ProblemParameters};
     use crate::grid::Grid;
 
     #[test]
@@ -371,13 +431,17 @@ mod tests {
         let grid = Grid::new(&[0.0, 0.2, 0.5, 0.8, 1.0], &[0.0, 0.25, 0.5, 0.75, 1.0]).unwrap();
         let broken = Data::new(
             grid,
-            1.0,
-            0.3,
-            1.0,
-            [0.1, 0.8, 0.25, 0.75],
-            10.0,
-            [0.2, 0.5, 0.5, 0.75],
-            1.0,
+            ProblemParameters {
+                bending: Bending {
+                    flexural: 1.0,
+                    nu: 0.3,
+                },
+                density: 1.0,
+                pillow: [0.1, 0.8, 0.25, 0.75],
+                ks: 10.0,
+                load: [0.2, 0.5, 0.5, 0.75],
+                q: 1.0,
+            },
             |_, _| 0.0,
         );
         assert!(broken.is_err());
@@ -388,13 +452,17 @@ mod tests {
         let grid = Grid::new(&[0.0, 2.0], &[0.0, 0.5]).unwrap();
         let data = Data::new(
             grid,
-            4.0,
-            0.3,
-            3.0,
-            [0.0, 2.0, 0.0, 0.5],
-            8.0,
-            [0.0, 2.0, 0.0, 0.5],
-            1.0,
+            ProblemParameters {
+                bending: Bending {
+                    flexural: 4.0,
+                    nu: 0.3,
+                },
+                density: 3.0,
+                pillow: [0.0, 2.0, 0.0, 0.5],
+                ks: 8.0,
+                load: [0.0, 2.0, 0.0, 0.5],
+                q: 1.0,
+            },
             |x, _| 0.02 * (1.0 + x),
         )
         .unwrap();
@@ -418,13 +486,17 @@ mod tests {
         let grid = Grid::new(&[0.0, 1.0], &[0.0, 1.0]).unwrap();
         let broken = Data::new(
             grid,
-            1.0,
-            0.3,
-            1.0,
-            [0.0, 1.0, 0.0, 1.0],
-            0.0,
-            [0.0, 1.0, 0.0, 1.0],
-            0.0,
+            ProblemParameters {
+                bending: Bending {
+                    flexural: 1.0,
+                    nu: 0.3,
+                },
+                density: 1.0,
+                pillow: [0.0, 1.0, 0.0, 1.0],
+                ks: 0.0,
+                load: [0.0, 1.0, 0.0, 1.0],
+                q: 0.0,
+            },
             |_, _| -0.02,
         );
         assert!(broken.is_err());

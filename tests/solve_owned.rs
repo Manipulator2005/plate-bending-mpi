@@ -7,6 +7,7 @@ use plate_bending::DistributedOperatorsAndCheckpoint::{OwnedFree, PcgWorkspace, 
 use plate_bending::ElementalFormsOfLoadAndSupport::bc::hinge_mask;
 use plate_bending::ElementalFormsOfLoadAndSupport::free::{free_diagonal, reduced_rhs};
 use plate_bending::ElementalFormsOfLoadAndSupport::load::assemble_load;
+use plate_bending::ElementalFormsOfLoadAndSupport::operator::Stiffness;
 use plate_bending::data::Data;
 use plate_bending::grid::Grid;
 use plate_bending::mpi::Context;
@@ -24,12 +25,15 @@ fn one_rank_matches_the_static_solution() {
     let grid = data.grid();
     let mask = hinge_mask(grid);
     let free = OwnedFree::new(grid, &ctx, &mask).unwrap();
-    let (flexural, nu, ks) = (data.flexural(), data.nu(), data.ks());
+    let stiffness = Stiffness::from_data(&data);
+    let flexural = stiffness.bending.flexural;
+    let nu = stiffness.bending.nu;
+    let ks = stiffness.ks;
 
     let mut load = vec![0.0; grid.n_dofs()];
     let q = data.q();
     assemble_load(grid, data.load(), move |_, _| q, &mut load).unwrap();
-    let rhs = reduced_rhs(grid, flexural, nu, ks, data.pillow(), &mask, &load, 1).unwrap();
+    let rhs = reduced_rhs(grid, stiffness, &mask, &load, 1).unwrap();
     let mut on_free = vec![0.0; grid.n_dofs()];
     for (k, &global) in mask.free.iter().enumerate() {
         on_free[global] = rhs[k];
@@ -56,7 +60,7 @@ fn one_rank_matches_the_static_solution() {
         }
         Ok(force)
     };
-    let diag_free = free_diagonal(grid, flexural, nu, ks, data.pillow(), &mask, 1).unwrap();
+    let diag_free = free_diagonal(grid, stiffness, &mask, 1).unwrap();
     let mut diag_full = vec![0.0; grid.n_dofs()];
     for (k, &global) in mask.free.iter().enumerate() {
         diag_full[global] = diag_free[k];

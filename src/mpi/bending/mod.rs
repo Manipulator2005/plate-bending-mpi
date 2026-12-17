@@ -6,7 +6,8 @@ mod distribution;
 mod exchange;
 mod workspace;
 
-pub use action::{ActionTiming, Bending, LocalMultiply};
+pub use crate::data::Bending;
+pub use action::{ActionTiming, LocalMultiply};
 pub use diagonal::InverseDiagonal;
 pub use distribution::{Distribution, NeighborDofs};
 pub use workspace::{LocalWorkspace, RankCpus};

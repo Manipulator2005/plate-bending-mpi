@@ -20,15 +20,21 @@ pub type ElementForce<'a> = &'a dyn Fn(&Grid, usize, usize, &[f64; 16]) -> Proje
 ///
 /// Создаётся один раз на расчёт: умножения на операторе память не выделяют.
 pub struct StripExchange<'a> {
+    junction: Junction<'a>,
+    /// Два куска полосы для умножения на коротких векторах.
+    owned_u: Vec<f64>,
+    owned_v: Vec<f64>,
+}
+
+/// Обмены стыка и буферы столбцов.
+// Структура заводилась, чтобы удобнее передавать аргументы в функции.
+struct Junction<'a> {
     from_left: Option<PersistentRecv<'a>>,
     to_right: Option<PersistentSend<'a>>,
     force_to_left: Option<PersistentSend<'a>>,
     force_from_right: Option<PersistentRecv<'a>>,
     /// Буферы стыка: левый столбец `u`, правый столбец и силы для левого соседа.
-    columns: ColumnBuffers,
-    /// Два куска полосы для умножения на коротких векторах.
-    owned_u: Vec<f64>,
-    owned_v: Vec<f64>,
+    buffers: ColumnBuffers,
 }
 
 /// Буферы стыковых столбцов. Пустые, если с этой стороны соседа нет.
@@ -55,11 +61,13 @@ impl<'a> StripExchange<'a> {
         let (start, width) = split_grid(ctx.rank() as usize, ctx.size() as usize, grid);
         let owned_len = owned_node_columns(start, width).len() * grid.column_dofs();
         Self {
-            from_left: prepare_receive_left_column(ctx, grid),
-            to_right: prepare_send_right_column(ctx, grid),
-            force_to_left: prepare_send_left_force(ctx, grid),
-            force_from_right: prepare_recv_right_force(ctx, grid),
-            columns: ColumnBuffers::new(ctx, grid),
+            junction: Junction {
+                from_left: prepare_receive_left_column(ctx, grid),
+                to_right: prepare_send_right_column(ctx, grid),
+                force_to_left: prepare_send_left_force(ctx, grid),
+                force_from_right: prepare_recv_right_force(ctx, grid),
+                buffers: ColumnBuffers::new(ctx, grid),
+            },
             owned_u: vec![0.0; owned_len],
             owned_v: vec![0.0; owned_len],
         }
@@ -74,18 +82,7 @@ impl<'a> StripExchange<'a> {
         u: &[f64],
         v: &mut [f64],
     ) -> ProjectResult<()> {
-        exchange_and_apply(
-            operator,
-            grid,
-            ctx,
-            self.from_left.as_mut(),
-            self.to_right.as_mut(),
-            self.force_to_left.as_mut(),
-            self.force_from_right.as_mut(),
-            &mut self.columns,
-            u,
-            v,
-        )
+        exchange_and_apply(&mut self.junction, operator, grid, ctx, u, v)
     }
 
     /// Умножить оператор на короткий вектор свободных неизвестных ранга.
@@ -103,14 +100,10 @@ impl<'a> StripExchange<'a> {
     ) -> ProjectResult<()> {
         free.expand_into(x_short, &mut self.owned_u)?;
         exchange_and_apply(
+            &mut self.junction,
             operator,
             grid,
             ctx,
-            self.from_left.as_mut(),
-            self.to_right.as_mut(),
-            self.force_to_left.as_mut(),
-            self.force_from_right.as_mut(),
-            &mut self.columns,
             &self.owned_u,
             &mut self.owned_v,
         )?;
@@ -218,19 +211,21 @@ pub fn apply_mpi_operator(
 }
 
 /// Тело [`apply_mpi_operator`] на готовых буферах стыка.
-#[allow(clippy::too_many_arguments)]
 fn exchange_and_apply(
+    junction: &mut Junction<'_>,
     operator: ElementForce<'_>,
     grid: &Grid,
     ctx: &Context,
-    from_left: Option<&mut PersistentRecv<'_>>,
-    to_right: Option<&mut PersistentSend<'_>>,
-    force_to_left: Option<&mut PersistentSend<'_>>,
-    force_from_right: Option<&mut PersistentRecv<'_>>,
-    buffers: &mut ColumnBuffers,
     u: &[f64],
     v: &mut [f64],
 ) -> ProjectResult<()> {
+    let Junction {
+        from_left,
+        to_right,
+        force_to_left,
+        force_from_right,
+        buffers,
+    } = junction;
     let rank = ctx.rank() as usize;
     let size = ctx.size() as usize;
     let (start, width) = split_grid(rank, size, grid);

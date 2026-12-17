@@ -12,7 +12,7 @@
 //! - [`load_integral`] — интеграл нагрузки `∫ q dΩ` по площадке;
 //! - [`balance_residual`] — разность двух сторон баланса.
 use crate::BfsAndGeometry::bfs::{GAUSS_POINTS, GAUSS_WEIGHTS, N_GAUSS, basis_at};
-use crate::ElementalFormsOfLoadAndSupport::operator::apply_k;
+use crate::ElementalFormsOfLoadAndSupport::operator::{Stiffness, apply_k};
 use crate::data::{Patch, element_inside};
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
@@ -26,13 +26,9 @@ use crate::grid::Grid;
 ///
 /// Возвращает `r` той же длины. Свободные компоненты малы (невязка
 /// решателя). Закреплённые — реакции опор.
-#[allow(clippy::too_many_arguments)]
 pub fn reactions(
     grid: &Grid,
-    d: f64,
-    nu: f64,
-    ks: f64,
-    pillow: Patch,
+    stiffness: Stiffness,
     d_full: &[f64],
     f_full: &[f64],
     nthreads: usize,
@@ -53,7 +49,7 @@ pub fn reactions(
     }
 
     let mut kd = vec![0.0_f64; expected];
-    apply_k(grid, d, nu, ks, pillow, d_full, &mut kd, nthreads)?;
+    apply_k(grid, stiffness, d_full, &mut kd, nthreads)?;
 
     for i in 0..expected {
         kd[i] -= f_full[i];
@@ -172,13 +168,9 @@ where
 /// Тождество верно и для произвольного вектора `d`, который не является
 /// решением: изгиб не даёт суммарной поперечной силы, а подушка и нагрузка
 /// уже стоят в правой части.
-#[allow(clippy::too_many_arguments)]
 pub fn balance_residual<F>(
     grid: &Grid,
-    d: f64,
-    nu: f64,
-    ks: f64,
-    pillow: Patch,
+    stiffness: Stiffness,
     load: Patch,
     q: F,
     d_full: &[f64],
@@ -188,9 +180,9 @@ pub fn balance_residual<F>(
 where
     F: Fn(f64, f64) -> f64,
 {
-    let r = reactions(grid, d, nu, ks, pillow, d_full, f_full, nthreads)?;
+    let r = reactions(grid, stiffness, d_full, f_full, nthreads)?;
     let lhs = total_lateral_force(&r);
-    let right_pillow = pillow_integral(grid, pillow, ks, d_full)?;
+    let right_pillow = pillow_integral(grid, stiffness.pillow, stiffness.ks, d_full)?;
     let right_load = load_integral(grid, load, q)?;
     Ok(lhs - (right_pillow - right_load))
 }
@@ -200,6 +192,7 @@ mod tests {
     use super::{balance_residual, load_integral, pillow_integral, reactions, total_lateral_force};
     use crate::ElementalFormsOfLoadAndSupport::bc::hinge_mask;
     use crate::ElementalFormsOfLoadAndSupport::load::assemble_load;
+    use crate::ElementalFormsOfLoadAndSupport::operator::Stiffness;
     use crate::data::Data;
 
     /// Вспомогательное: полная правая часть первого опыта.
@@ -226,17 +219,7 @@ mod tests {
         let mask = hinge_mask(grid);
         let d_zero = vec![0.0_f64; grid.n_dofs()];
 
-        let r = reactions(
-            grid,
-            data.flexural(),
-            data.nu(),
-            data.ks(),
-            data.pillow(),
-            &d_zero,
-            &f,
-            1,
-        )
-        .expect("реакции");
+        let r = reactions(grid, Stiffness::from_data(&data), &d_zero, &f, 1).expect("реакции");
 
         assert_eq!(r.len(), grid.n_dofs());
         // При d = 0 правая часть ровно f, значит r = −f.
@@ -285,10 +268,7 @@ mod tests {
         ] {
             let residual = balance_residual(
                 grid,
-                data.flexural(),
-                data.nu(),
-                data.ks(),
-                data.pillow(),
+                Stiffness::from_data(&data),
                 data.load(),
                 q_fn,
                 d,
@@ -297,17 +277,7 @@ mod tests {
             )
             .expect("баланс");
             // Масштаб сравнения — модуль правой части или единица.
-            let r = reactions(
-                grid,
-                data.flexural(),
-                data.nu(),
-                data.ks(),
-                data.pillow(),
-                d,
-                &f,
-                1,
-            )
-            .unwrap();
+            let r = reactions(grid, Stiffness::from_data(&data), d, &f, 1).unwrap();
             let lhs = total_lateral_force(&r);
             let right_pillow = pillow_integral(grid, data.pillow(), data.ks(), d).unwrap();
             let right_load = load_integral(grid, data.load(), q_fn).unwrap();
@@ -331,17 +301,7 @@ mod tests {
         let f = stage_one_load(&data);
         let d_zero = vec![0.0_f64; grid.n_dofs()];
 
-        let r = reactions(
-            grid,
-            data.flexural(),
-            data.nu(),
-            data.ks(),
-            data.pillow(),
-            &d_zero,
-            &f,
-            1,
-        )
-        .unwrap();
+        let r = reactions(grid, Stiffness::from_data(&data), &d_zero, &f, 1).unwrap();
         let lhs = total_lateral_force(&r);
         let q_value = data.q();
         let right_load = load_integral(grid, data.load(), move |_, _| q_value).unwrap();
@@ -366,17 +326,7 @@ mod tests {
             d_lift[idx] = 1.0;
         }
 
-        let r = reactions(
-            grid,
-            data.flexural(),
-            data.nu(),
-            data.ks(),
-            data.pillow(),
-            &d_lift,
-            &f,
-            1,
-        )
-        .unwrap();
+        let r = reactions(grid, Stiffness::from_data(&data), &d_lift, &f, 1).unwrap();
         let lhs = total_lateral_force(&r);
 
         let pillow_area =
@@ -437,32 +387,8 @@ mod tests {
         let d_bad = vec![0.0_f64; 10];
         let f_ok = vec![0.0_f64; grid.n_dofs()];
 
-        assert!(
-            reactions(
-                grid,
-                data.flexural(),
-                data.nu(),
-                data.ks(),
-                data.pillow(),
-                &d_bad,
-                &f_ok,
-                1,
-            )
-            .is_err()
-        );
+        assert!(reactions(grid, Stiffness::from_data(&data), &d_bad, &f_ok, 1,).is_err());
 
-        assert!(
-            reactions(
-                grid,
-                data.flexural(),
-                data.nu(),
-                data.ks(),
-                data.pillow(),
-                &d_ok,
-                &d_bad,
-                1,
-            )
-            .is_err()
-        );
+        assert!(reactions(grid, Stiffness::from_data(&data), &d_ok, &d_bad, 1,).is_err());
     }
 }

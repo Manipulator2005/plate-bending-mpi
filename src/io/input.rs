@@ -7,7 +7,7 @@
 //! постановки, и `Data` обезразмеривается до возврата.
 
 use super::{FileInput, Scales, format_row, is_pmf};
-use crate::data::Data;
+use crate::data::{Bending, Data, ProblemParameters};
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
 
@@ -124,13 +124,17 @@ impl TextProblem {
         let grid = Grid::new(&required(self.x, "x")?, &required(self.y, "y")?)?;
         Data::new(
             grid,
-            required(self.flexural, "D")?,
-            required(self.nu, "nu")?,
-            self.density.unwrap_or(1.0),
-            required(self.pillow, "pillow")?,
-            required(self.ks, "ks")?,
-            required(self.load, "load")?,
-            required(self.q, "q")?,
+            ProblemParameters {
+                bending: Bending {
+                    flexural: required(self.flexural, "D")?,
+                    nu: required(self.nu, "nu")?,
+                },
+                density: self.density.unwrap_or(1.0),
+                pillow: required(self.pillow, "pillow")?,
+                ks: required(self.ks, "ks")?,
+                load: required(self.load, "load")?,
+                q: required(self.q, "q")?,
+            },
             |_, _| 0.0,
         )
     }
@@ -143,13 +147,17 @@ fn problem_from_mesh(path: &Path) -> ProjectResult<FileInput> {
     let whole_plate = [0.0, mesh.grid.lx(), 0.0, mesh.grid.ly()];
     let data = Data::new(
         mesh.grid,
-        mesh.flexural,
-        mesh.nu,
-        mesh.density,
-        whole_plate,
-        0.0,
-        whole_plate,
-        0.0,
+        ProblemParameters {
+            bending: Bending {
+                flexural: mesh.flexural,
+                nu: mesh.nu,
+            },
+            density: mesh.density,
+            pillow: whole_plate,
+            ks: 0.0,
+            load: whole_plate,
+            q: 0.0,
+        },
         |_, _| 0.0,
     )?;
     scale_problem(data)

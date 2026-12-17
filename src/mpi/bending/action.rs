@@ -6,19 +6,12 @@ use super::exchange::local_slots;
 use super::workspace::{ElementColumns, LocalWorkspace, element_forces};
 use crate::BfsAndGeometry::bending::bending_element;
 use crate::BfsAndGeometry::viscous::viscous_element;
+use crate::data::Bending;
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
 use mpi::collective::SystemOperation;
 use mpi::environment::time;
 use mpi::traits::*;
-
-/// Изгибная жёсткость `D` и коэффициент Пуассона.
-// Структура заводилась, чтобы удобнее передавать аргументы в функции.
-#[derive(Clone, Copy, Debug)]
-pub struct Bending {
-    pub flexural: f64,
-    pub nu: f64,
-}
 
 /// Среда, сетка, таблица локальных номеров, векторы `u` и `v`,
 /// буферы из `prepare` и число кусков. Умножение прибавляет силу к `v`.
@@ -76,19 +69,6 @@ impl ActionTiming {
             total: max[4],
         }
     }
-}
-
-pub(super) fn check_bending_material(bending: Bending) -> ProjectResult<()> {
-    if !bending.flexural.is_finite()
-        || bending.flexural <= 0.0
-        || !(-1.0 < bending.nu && bending.nu < 0.5)
-    {
-        return Err(ProjectError::InvalidArgs(
-            "D должно быть конечным и положительным, а nu лежать в (-1, 0.5)".into(),
-        ));
-    }
-
-    Ok(())
 }
 
 /// Все ранги принимают одно решение о продолжении обмена.
@@ -250,11 +230,7 @@ impl Distribution {
         bending: Bending,
     ) -> ProjectResult<()> {
         let Bending { flexural, nu } = bending;
-        self.distributed_action(
-            multiply,
-            check_bending_material(bending),
-            bending_element(flexural, nu),
-        )
+        self.distributed_action(multiply, bending.check(), bending_element(flexural, nu))
     }
 
     /// distributed_viscous(multiply, eta, bending) -> Result<(), ProjectError>
@@ -271,7 +247,7 @@ impl Distribution {
         let Bending { flexural, nu } = bending;
         self.distributed_action(
             multiply,
-            check_bending_material(bending),
+            bending.check(),
             viscous_element(eta, flexural, nu),
         )
     }

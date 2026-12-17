@@ -197,18 +197,22 @@ fn agree<T>(ctx: &Context, local: ProjectResult<T>) -> ProjectResult<T> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+// Структура заводилась, чтобы удобнее передавать аргументы в функции.
+struct MeasureCase<'a> {
+    dist: &'a Distribution,
+    table: &'a [Option<usize>],
+    global_u: &'a [f64],
+    serial: &'a [f64],
+}
+
 fn measure_operator(
     ctx: &Context,
-    dist: &Distribution,
-    table: &[Option<usize>],
+    case: &MeasureCase<'_>,
     workspace: &mut LocalWorkspace,
     run: &Run,
-    global_u: &[f64],
-    serial: &[f64],
     mut action: impl FnMut(&mut [f64], &mut [f64], &mut LocalWorkspace) -> ProjectResult<()>,
 ) -> ProjectResult<(Summary, f64)> {
-    let mut u = scatter_global(dist, table, global_u);
+    let mut u = scatter_global(case.dist, case.table, case.global_u);
     let mut v = vec![0.0; u.len()];
     let summary = measure(ctx, workspace, run, &mut |workspace| {
         action(&mut u, &mut v, workspace)
@@ -216,7 +220,7 @@ fn measure_operator(
 
     v.fill(0.0);
     action(&mut u, &mut v, workspace)?;
-    let difference = dist.relative_difference(ctx, &v, serial)?;
+    let difference = case.dist.relative_difference(ctx, &v, case.serial)?;
     Ok((summary, difference))
 }
 
@@ -276,12 +280,14 @@ fn execute(ctx: &Context, run: &Run) -> ProjectResult<()> {
 
     let (bending, bending_difference) = measure_operator(
         ctx,
-        &dist,
-        &table,
+        &MeasureCase {
+            dist: &dist,
+            table: &table,
+            global_u: &global_u,
+            serial: &serial_bending,
+        },
         &mut workspace,
         run,
-        &global_u,
-        &serial_bending,
         |u, v, workspace| {
             dist.distributed_bending(
                 &mut LocalMultiply {
@@ -308,12 +314,14 @@ fn execute(ctx: &Context, run: &Run) -> ProjectResult<()> {
 
     let (viscous, viscous_difference) = measure_operator(
         ctx,
-        &dist,
-        &table,
+        &MeasureCase {
+            dist: &dist,
+            table: &table,
+            global_u: &global_u,
+            serial: &serial_viscous,
+        },
         &mut workspace,
         run,
-        &global_u,
-        &serial_viscous,
         |u, v, workspace| {
             dist.distributed_viscous(
                 &mut LocalMultiply {

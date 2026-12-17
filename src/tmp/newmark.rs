@@ -14,12 +14,12 @@
 
 use crate::BfsAndGeometry::bending::{bending_element, bending_element_diagonal};
 use crate::BfsAndGeometry::viscous::{viscous_element, viscous_element_diagonal};
-use crate::DistributedOperatorsAndCheckpoint::{OwnedFree, PcgWorkspace, StripExchange};
+use crate::DistributedOperatorsAndCheckpoint::PcgWorkspace;
 use crate::ReductionAndSolution::pcg::PcgInfo;
 use crate::data::Data;
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
-use crate::mpi::{Context, InverseDiagonal};
+use crate::mpi::InverseDiagonal;
 use crate::solver::{OwnedSystem, solve_owned};
 use crate::tmp::forms::{
     element_load, element_mass_action, element_mass_diagonal, element_support_action,
@@ -34,6 +34,122 @@ pub struct SystemFactors {
     pub mass: f64,
     pub damping: f64,
     pub stiffness: f64,
+}
+
+/// Полоса ранга: своя система, постановка и число потоков.
+// Структура заводилась, чтобы удобнее передавать аргументы в функции.
+pub struct PlateStrip<'a, 'e> {
+    pub system: OwnedSystem<'a, 'e>,
+    pub data: &'a Data,
+    pub nthreads: usize,
+}
+
+impl PlateStrip<'_, '_> {
+    /// Вектор нагрузки `amplitude · ∫ N_r dΩ` по площадке нагрузки на куске ранга.
+    pub(crate) fn load_into(
+        &mut self,
+        amplitude: f64,
+        zeros: &mut [f64],
+        out: &mut [f64],
+    ) -> ProjectResult<()> {
+        let data = self.data;
+        zeros.fill(0.0);
+        self.system.exchange.apply(
+            &|grid, i, j, _| {
+                if data.on_load(i, j)? {
+                    element_load(grid.h_xi(i)?, grid.h_yi(j)?, amplitude)
+                } else {
+                    Ok([0.0; 16])
+                }
+            },
+            self.system.grid,
+            self.system.ctx,
+            zeros,
+            out,
+        )
+    }
+
+    /// `out = (m M + c C + k K) u` на куске ранга, множители берутся из `factors`.
+    pub(crate) fn apply(
+        &mut self,
+        factors: SystemFactors,
+        u: &[f64],
+        out: &mut [f64],
+    ) -> ProjectResult<()> {
+        let data = self.data;
+        self.system.exchange.apply(
+            &|grid, i, j, values| action_of(data, factors, grid, i, j, values),
+            self.system.grid,
+            self.system.ctx,
+            u,
+            out,
+        )
+    }
+
+    /// Скалярное произведение кусков, сложенное по всем рангам.
+    pub(crate) fn dot(&self, left: &[f64], right: &[f64]) -> f64 {
+        let local = left.iter().zip(right).map(|(a, b)| a * b).sum();
+        self.system.ctx.allreduce_sum(local)
+    }
+}
+
+/// Система шага: шаг по времени, множители и диагональ.
+// Структура заводилась, чтобы удобнее передавать аргументы в функции.
+#[derive(Clone, Copy)]
+pub struct StepSystem<'a> {
+    pub tau: f64,
+    pub factors: SystemFactors,
+    pub diag: &'a [f64],
+}
+
+impl<'a> StepSystem<'a> {
+    /// Множители `M + τ/2 C + τ²/4 K` берутся из `tau`, поэтому не расходятся с ним.
+    pub fn new(tau: f64, diag: &'a [f64]) -> ProjectResult<Self> {
+        Ok(Self {
+            tau,
+            factors: system_factors(tau)?,
+            diag,
+        })
+    }
+}
+
+/// Прогиб, скорость и ускорение одного шага.
+// Структура заводилась, чтобы удобнее передавать аргументы в функции.
+pub struct MotionView<'a> {
+    pub d: &'a mut [f64],
+    pub v: &'a mut [f64],
+    pub a: &'a mut [f64],
+}
+
+/// Короткие векторы PCG и полные буферы нагрузки, жёсткости и вязкости.
+// Структура заводилась, чтобы удобнее передавать аргументы в функции.
+pub struct StepWorkspace {
+    pub pcg: PcgWorkspace,
+    pub short_x: Vec<f64>,
+    pub short_b: Vec<f64>,
+    pub zeros: Vec<f64>,
+    pub load_now: Vec<f64>,
+    pub load_next: Vec<f64>,
+    pub stiff: Vec<f64>,
+    pub damp: Vec<f64>,
+    pub previous_v: Vec<f64>,
+}
+
+impl StepWorkspace {
+    /// `free_len` — длина свободных степеней свободы, `n` — длина полного вектора ранга.
+    pub fn new(free_len: usize, n: usize) -> Self {
+        Self {
+            pcg: PcgWorkspace::new(free_len),
+            short_x: vec![0.0; free_len],
+            short_b: vec![0.0; free_len],
+            zeros: vec![0.0; n],
+            load_now: vec![0.0; n],
+            load_next: vec![0.0; n],
+            stiff: vec![0.0; n],
+            damp: vec![0.0; n],
+            previous_v: vec![0.0; n],
+        }
+    }
 }
 
 /// Множители системы шага: `M + τ/2 C + τ²/4 K`.
@@ -100,59 +216,58 @@ pub fn energy(v_mass_v: f64, d_stiffness_d: f64) -> f64 {
 }
 
 /// Один шаг Ньюмарка на полосе: прогноз, PCG для ускорения, коррекция, работа и потери.
-#[allow(clippy::too_many_arguments)]
 pub fn step(
-    ctx: &Context,
-    grid: &Grid,
-    exchange: &mut StripExchange<'_>,
-    free: &OwnedFree,
-    data: &Data,
-    tau: f64,
+    plate: &mut PlateStrip<'_, '_>,
     time: f64,
-    factors: SystemFactors,
-    step_diag: &[f64],
-    d: &mut [f64],
-    v: &mut [f64],
-    a: &mut [f64],
-    workspace: &mut PcgWorkspace,
-    short_x: &mut [f64],
-    short_b: &mut [f64],
-    zeros: &mut [f64],
-    load_now: &mut [f64],
-    load_next: &mut [f64],
-    stiff: &mut [f64],
-    damp: &mut [f64],
-    previous_v: &mut [f64],
+    step_system: StepSystem<'_>,
+    motion: &mut MotionView<'_>,
+    workspace: &mut StepWorkspace,
     work: &mut f64,
     loss: &mut f64,
-    nthreads: usize,
 ) -> ProjectResult<PcgInfo> {
-    previous_v.copy_from_slice(v);
-    let amplitude = data.q() * (OMEGA * time).cos();
-    load_into(ctx, grid, exchange, data, amplitude, zeros, load_now)?;
-    predict(tau, d, v, a)?;
-    let amplitude = data.q() * (OMEGA * (time + tau)).cos();
-    load_into(ctx, grid, exchange, data, amplitude, zeros, load_next)?;
-    apply_coeff(ctx, grid, exchange, data, stiffness(), d, stiff)?;
-    apply_coeff(ctx, grid, exchange, data, damping(), v, damp)?;
-    for ((kd, &cv), &force) in stiff.iter_mut().zip(damp.iter()).zip(load_next.iter()) {
+    let tau = step_system.tau;
+    workspace.previous_v.copy_from_slice(motion.v);
+    let amplitude = plate.data.q() * (OMEGA * time).cos();
+    plate.load_into(amplitude, &mut workspace.zeros, &mut workspace.load_now)?;
+    predict(tau, motion.d, motion.v, motion.a)?;
+    let amplitude = plate.data.q() * (OMEGA * (time + tau)).cos();
+    plate.load_into(amplitude, &mut workspace.zeros, &mut workspace.load_next)?;
+    plate.apply(stiffness(), motion.d, &mut workspace.stiff)?;
+    plate.apply(damping(), motion.v, &mut workspace.damp)?;
+    for ((kd, &cv), &force) in workspace
+        .stiff
+        .iter_mut()
+        .zip(workspace.damp.iter())
+        .zip(workspace.load_next.iter())
+    {
         *kd = force - cv - *kd;
     }
-    free.restrict_into(stiff, short_b)?;
-    free.restrict_into(a, short_x)?;
-    let info = solve_linear(
-        ctx, grid, free, exchange, data, factors, step_diag, short_x, short_b, workspace, nthreads,
-    )?;
-    free.expand_into(short_x, a)?;
-    correct(tau, d, v, a)?;
-    mean_velocity(previous_v, v)?;
-    for (slot, &next) in load_now.iter_mut().zip(load_next.iter()) {
+    let free = plate.system.free;
+    free.restrict_into(&workspace.stiff, &mut workspace.short_b)?;
+    free.restrict_into(motion.a, &mut workspace.short_x)?;
+    let info = solve_linear(plate, step_system.factors, step_system.diag, workspace)?;
+    free.expand_into(&workspace.short_x, motion.a)?;
+    correct(tau, motion.d, motion.v, motion.a)?;
+    mean_velocity(&mut workspace.previous_v, motion.v)?;
+    for (slot, &next) in workspace
+        .load_now
+        .iter_mut()
+        .zip(workspace.load_next.iter())
+    {
         *slot = 0.5 * (*slot + next);
     }
-    *work += tau * dot(ctx, previous_v, load_now);
-    apply_coeff(ctx, grid, exchange, data, damping(), previous_v, damp)?;
-    *loss += tau * dot(ctx, previous_v, damp);
+    *work += tau * plate.dot(&workspace.previous_v, &workspace.load_now);
+    plate.apply(damping(), &workspace.previous_v, &mut workspace.damp)?;
+    *loss += tau * plate.dot(&workspace.previous_v, &workspace.damp);
     Ok(info)
+}
+
+pub(crate) fn mass() -> SystemFactors {
+    SystemFactors {
+        mass: 1.0,
+        damping: 0.0,
+        stiffness: 0.0,
+    }
 }
 
 pub(crate) fn stiffness() -> SystemFactors {
@@ -171,77 +286,29 @@ pub(crate) fn damping() -> SystemFactors {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn solve_linear(
-    ctx: &Context,
-    grid: &Grid,
-    free: &OwnedFree,
-    exchange: &mut StripExchange<'_>,
-    data: &Data,
+    plate: &mut PlateStrip<'_, '_>,
     factors: SystemFactors,
     diag: &[f64],
-    x: &mut [f64],
-    b: &[f64],
-    workspace: &mut PcgWorkspace,
-    nthreads: usize,
+    workspace: &mut StepWorkspace,
 ) -> ProjectResult<PcgInfo> {
     let inverse = InverseDiagonal::new(diag)?;
+    let data = plate.data;
+    let nthreads = plate.nthreads;
+    let StepWorkspace {
+        pcg,
+        short_x,
+        short_b,
+        ..
+    } = workspace;
     solve_owned(
-        &mut OwnedSystem {
-            ctx,
-            grid,
-            free,
-            exchange,
-        },
+        &mut plate.system,
         &|grid, i, j, u| action_of(data, factors, grid, i, j, u),
         &|residual, z| inverse.apply(residual, z),
-        x,
-        b,
-        workspace,
+        short_x,
+        short_b,
+        pcg,
         nthreads,
-    )
-}
-
-pub(crate) fn load_into(
-    ctx: &Context,
-    grid: &Grid,
-    exchange: &mut StripExchange<'_>,
-    data: &Data,
-    amplitude: f64,
-    zeros: &mut [f64],
-    out: &mut [f64],
-) -> ProjectResult<()> {
-    zeros.fill(0.0);
-    exchange.apply(
-        &|grid, i, j, _| {
-            if data.on_load(i, j)? {
-                element_load(grid.h_xi(i)?, grid.h_yi(j)?, amplitude)
-            } else {
-                Ok([0.0; 16])
-            }
-        },
-        grid,
-        ctx,
-        zeros,
-        out,
-    )
-}
-
-pub(crate) fn apply_coeff(
-    ctx: &Context,
-    grid: &Grid,
-    exchange: &mut StripExchange<'_>,
-    data: &Data,
-    factors: SystemFactors,
-    u: &[f64],
-    out: &mut [f64],
-) -> ProjectResult<()> {
-    exchange.apply(
-        &|grid, i, j, values| action_of(data, factors, grid, i, j, values),
-        grid,
-        ctx,
-        u,
-        out,
     )
 }
 
@@ -279,11 +346,6 @@ pub(crate) fn diagonal_of(
         add(&mut diag, elastic, factors.stiffness);
     }
     Ok(diag)
-}
-
-pub(crate) fn dot(ctx: &Context, left: &[f64], right: &[f64]) -> f64 {
-    let local = left.iter().zip(right).map(|(a, b)| a * b).sum();
-    ctx.allreduce_sum(local)
 }
 
 fn action_of(
