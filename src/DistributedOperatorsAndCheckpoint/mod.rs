@@ -11,6 +11,9 @@
 //! - [`distributed_pcg`] — PCG на своих неизвестных со суммой скаляров по MPI;
 //! - [`checkpoint`] — запись и чтение `d`, `v`, `a` по глобальным номерам;
 
+use crate::errors::{ProjectError, ProjectResult};
+use crate::mpi::Context;
+
 pub mod checkpoint;
 pub mod distributed;
 pub mod distributed_operator;
@@ -27,3 +30,18 @@ pub use distributed::{
 pub use distributed_operator::{StripExchange, apply_mpi_operator, owned_local_dof};
 pub use distributed_pcg::{PcgWorkspace, pcg_solve};
 pub use owned_free::OwnedFree;
+
+/// Все ранги вызывают функцию в одном порядке до следующего обмена.
+/// При общем успехе каждый получает своё значение. При отказе сохраняем
+/// локальную ошибку, а остальным сообщаем об отказе другого процесса.
+pub fn agree_result<T>(ctx: &Context, local: ProjectResult<T>) -> ProjectResult<T> {
+    if ctx.allreduce_sum(if local.is_err() { 1.0 } else { 0.0 }) == 0.0 {
+        return local;
+    }
+    match local {
+        Err(error) => Err(error),
+        Ok(_) => Err(ProjectError::InvalidArgs(
+            "один из процессов отверг распределённую операцию".into(),
+        )),
+    }
+}

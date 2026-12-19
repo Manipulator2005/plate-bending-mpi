@@ -6,6 +6,7 @@ use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
 use crate::mpi::{Context, PersistentRecv, PersistentSend};
 
+use super::agree_result;
 use super::distributed::{
     add_owned_column, copy_owned_column, needs_left_column, needs_right_column,
     prepare_receive_left_column, prepare_recv_right_force, prepare_send_left_force,
@@ -98,7 +99,7 @@ impl<'a> StripExchange<'a> {
         x_short: &[f64],
         y_short: &mut [f64],
     ) -> ProjectResult<()> {
-        free.expand_into(x_short, &mut self.owned_u)?;
+        agree_result(ctx, free.expand_into(x_short, &mut self.owned_u))?;
         exchange_and_apply(
             operator,
             grid,
@@ -111,7 +112,7 @@ impl<'a> StripExchange<'a> {
             &self.owned_u,
             &mut self.owned_v,
         )?;
-        free.restrict_into(&self.owned_v, y_short)
+        agree_result(ctx, free.restrict_into(&self.owned_v, y_short))
     }
 }
 
@@ -119,11 +120,6 @@ impl<'a> StripExchange<'a> {
 pub fn owned_local_dof(grid: &Grid, ctx: &Context, global: usize) -> Option<usize> {
     let (start, width) = split_grid(ctx.rank() as usize, ctx.size() as usize, grid);
     local_dof(grid, &owned_node_columns(start, width), global)
-}
-
-/// Все ранги принимают одно и то же решение до первого обмена.
-pub(crate) fn ranks_agree(ctx: &Context, ok: bool) -> bool {
-    ctx.allreduce_sum(if ok { 0.0 } else { 1.0 }) == 0.0
 }
 
 /// Узловые столбцы ранга. Стык `start` принадлежит левому рангу.
@@ -164,17 +160,6 @@ fn mpi_operator(
     let columns = owned_node_columns(start, width);
     // если ранг не нулевой, то есть левый сосед, и у него есть столбец, который нам нужен
     let interface = (width > 0 && start > 0).then_some(start..start + 1);
-    // проверка размеров векторов
-    check_lengths(
-        grid,
-        &columns,
-        interface.as_ref(),
-        u,
-        left_column,
-        v,
-        force_left,
-    )?;
-
     // обнулим v и force_left, чтобы аккумулировать силы
     v.fill(0.0);
     force_left.fill(0.0);
@@ -248,16 +233,6 @@ fn exchange_and_apply(
     let columns = owned_node_columns(start, width);
     let need_left = needs_left_column(rank, size, grid);
     let need_right = needs_right_column(rank, size, grid);
-    if need_left != from_left.is_some()
-        || need_right != to_right.is_some()
-        || need_left != force_to_left.is_some()
-        || need_right != force_from_right.is_some()
-    {
-        return Err(ProjectError::InvalidArgs(
-            "mpi operator exchange does not match the strip".into(),
-        ));
-    }
-
     let lines = grid.y_lines().len();
     let interface = (width > 0 && start > 0).then_some(start..start + 1);
     let ColumnBuffers {
@@ -265,7 +240,23 @@ fn exchange_and_apply(
         right,
         force_left,
     } = buffers;
-    check_lengths(grid, &columns, interface.as_ref(), u, left_u, v, force_left)?;
+    let ready = if need_left != from_left.is_some()
+        || need_right != to_right.is_some()
+        || need_left != force_to_left.is_some()
+        || need_right != force_from_right.is_some()
+    {
+        Err(ProjectError::InvalidArgs(
+            "mpi operator exchange does not match the strip".into(),
+        ))
+    } else if need_right && right.len() != grid.column_dofs() {
+        Err(ProjectError::DimensionMismatch(
+            "invalid right column length".into(),
+        ))
+    } else {
+        check_lengths(grid, &columns, interface.as_ref(), u, left_u, v, force_left)
+    };
+    // До первого recv все ранги должны подтвердить готовность к обмену.
+    agree_result(ctx, ready)?;
 
     if let Some(recv) = from_left {
         recv.recv(left_u);
@@ -275,7 +266,11 @@ fn exchange_and_apply(
         send.send(right);
     }
 
-    mpi_operator(operator, grid, ctx, u, left_u, v, force_left)?;
+    // При локальной ошибке никто не должен ждать возврата сил.
+    agree_result(
+        ctx,
+        mpi_operator(operator, grid, ctx, u, left_u, v, force_left),
+    )?;
 
     // Сначала отдача сил налево, потом приём справа.
     if let Some(send) = force_to_left {

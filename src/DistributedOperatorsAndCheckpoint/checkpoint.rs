@@ -16,6 +16,7 @@ use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
 use crate::mpi::{Context, FileSession, component_offset};
 
+use super::agree_result;
 use super::distributed::split_grid;
 use super::distributed_operator::owned_node_columns;
 
@@ -115,7 +116,7 @@ pub fn write_checkpoint(
             "шаг должен быть положительным, а время неотрицательным".into(),
         )),
     };
-    reject_if_any(ctx, ready)?;
+    agree_result(ctx, ready)?;
     let field_checksum = ctx.allreduce_sum(local_sum.expect("поля приняты всеми рангами"));
     let parameter_checksum = parameter_checksum(data);
     same_scalar(ctx, parameter_checksum, "постановка")?;
@@ -183,7 +184,7 @@ pub fn read_checkpoint(
     file.read_at_all(0, &mut bytes);
     let header = accepted_header(&bytes, size, grid, data);
     let owned = owned_dofs(grid, ctx.rank() as usize, ctx.size() as usize);
-    reject_if_any(ctx, first_failure(&header, &owned))?;
+    agree_result(ctx, first_failure(&header, &owned))?;
     let header = header.expect("заголовок принят всеми рангами");
     let owned = owned.expect("узлы приняты всеми рангами");
 
@@ -195,7 +196,7 @@ pub fn read_checkpoint(
     );
     // Ранг с ошибкой всё равно входит в сумму, иначе остальные зависнут на ней.
     let global = ctx.allreduce_sum(local.as_ref().copied().unwrap_or(0.0));
-    reject_if_any(ctx, local.map(|_| ()))?;
+    agree_result(ctx, local.map(|_| ()))?;
     if global != header.field_checksum {
         return Err(ProjectError::InvalidArgs(
             "контрольная сумма полей не совпала".into(),
@@ -229,20 +230,6 @@ fn first_failure<T, U>(left: &ProjectResult<T>, right: &ProjectResult<U>) -> Pro
     }
 }
 
-/// Продолжить, только если у всех рангов `Ok`. Свой отказ возвращается как есть.
-fn reject_if_any(ctx: &Context, local: ProjectResult<()>) -> ProjectResult<()> {
-    let failures = ctx.allreduce_sum(if local.is_err() { 1.0 } else { 0.0 });
-    if failures == 0.0 {
-        return Ok(());
-    }
-    match local {
-        Err(error) => Err(error),
-        Ok(()) => Err(ProjectError::InvalidArgs(
-            "один из процессов отверг распределённую операцию".into(),
-        )),
-    }
-}
-
 /// Одно и то же число на всех рангах: наименьшее равно наибольшему.
 fn same_scalar(ctx: &Context, value: f64, name: &str) -> ProjectResult<()> {
     let (mut lowest, mut highest) = (0.0, 0.0);
@@ -250,7 +237,7 @@ fn same_scalar(ctx: &Context, value: f64, name: &str) -> ProjectResult<()> {
         .all_reduce_into(&value, &mut lowest, SystemOperation::min());
     ctx.world
         .all_reduce_into(&value, &mut highest, SystemOperation::max());
-    reject_if_any(
+    agree_result(
         ctx,
         if lowest == highest && value.is_finite() {
             Ok(())

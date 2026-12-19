@@ -8,9 +8,9 @@
 use std::cell::RefCell;
 
 use super::report::{self, Segment};
-use crate::DistributedOperatorsAndCheckpoint::distributed_operator::{StripExchange, ranks_agree};
 use crate::DistributedOperatorsAndCheckpoint::{
-    OwnedFree, PcgWorkspace, pcg_solve as distributed_pcg_solve, read_checkpoint, write_checkpoint,
+    OwnedFree, PcgWorkspace, StripExchange, agree_result, pcg_solve as distributed_pcg_solve,
+    read_checkpoint, write_checkpoint,
 };
 use crate::ElementalFormsOfLoadAndSupport::bc::hinge_mask;
 use crate::ReductionAndSolution::pcg::PcgInfo;
@@ -104,26 +104,15 @@ pub fn solve_owned(
     workspace: &mut PcgWorkspace,
     nthreads: usize,
 ) -> ProjectResult<PcgInfo> {
-    // обработка ошибок до распределённого решения, чтобы все ранги согласились
-    let ready = nthreads > 0
-        && x.len() == free.len()
-        && b.len() == free.len()
-        && workspace.len() == free.len();
-    if !ranks_agree(ctx, ready) {
-        if nthreads == 0 {
-            return Err(ProjectError::InvalidArgs(
-                "solve_owned needs at least one thread".into(),
-            ));
-        }
-        if x.len() != free.len() || b.len() != free.len() || workspace.len() != free.len() {
-            return Err(ProjectError::DimensionMismatch(
-                "solve_owned: x, b and workspace must have the free length of this rank".into(),
-            ));
-        }
-        return Err(ProjectError::InvalidArgs(
-            "один из процессов отверг распределённое решение".into(),
-        ));
-    }
+    // Остальные размеры и число потоков проверяет сам распределённый PCG.
+    let ready = if x.len() == free.len() {
+        Ok(())
+    } else {
+        Err(ProjectError::DimensionMismatch(
+            "solve_owned: x must have the free length of this rank".into(),
+        ))
+    };
+    agree_result(ctx, ready)?;
 
     // PCG требует `Fn`, а обмен меняет свои буферы.
     let exchange = RefCell::new(exchange);
@@ -185,14 +174,15 @@ pub fn jacobi(
     let mut owned = vec![0.0; free.owned_len()];
     exchange.apply(diagonal, grid, ctx, &zeros, &mut owned)?;
     let mut diag = vec![0.0; free.len()];
-    free.restrict_into(&owned, &mut diag)?;
-    let positive = diag.iter().all(|value| value.is_finite() && *value > 0.0);
-    if ctx.allreduce_sum(if positive { 0.0 } else { 1.0 }) != 0.0 {
-        return Err(ProjectError::Numerical(
-            "Diagonal on free degrees of freedom must be positive".into(),
-        ));
-    }
-    Ok(diag)
+    let local = free.restrict_into(&owned, &mut diag).and_then(|()| {
+        if !diag.iter().all(|value| value.is_finite() && *value > 0.0) {
+            return Err(ProjectError::Numerical(
+                "Diagonal on free degrees of freedom must be positive".into(),
+            ));
+        }
+        Ok(diag)
+    });
+    agree_result(ctx, local)
 }
 
 struct Motion {
@@ -205,11 +195,13 @@ struct Motion {
 
 /// Продвинуть колебания. Снаружи этот вход закрыт: его выбирает [`crate::run`].
 pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> {
-    let input = load_input(&config.input_path)?;
-    let data = vibration::with_viscosity(&input.data)?;
+    let data = agree_result(
+        ctx,
+        load_input(&config.input_path).and_then(|input| vibration::with_viscosity(&input.data)),
+    )?;
     let grid = data.grid();
-    let total = step_count(config.time_end, config.tau)?;
-    let free = OwnedFree::new(grid, ctx, &hinge_mask(grid))?;
+    let total = agree_result(ctx, step_count(config.time_end, config.tau))?;
+    let free = agree_result(ctx, OwnedFree::new(grid, ctx, &hinge_mask(grid)))?;
     let mut exchange = StripExchange::new(ctx, grid);
     let mut output = report::open_output(ctx, config.output_path.as_deref(), config.resume)?;
 
@@ -225,18 +217,21 @@ pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> 
             time: 0.0,
         }
     };
-    if motion.completed > total {
-        return Err(ProjectError::InvalidArgs(
+    let ready = if motion.completed > total {
+        Err(ProjectError::InvalidArgs(
             "контрольная точка дальше запрошенного времени".into(),
-        ));
-    }
+        ))
+    } else {
+        Ok(())
+    };
+    agree_result(ctx, ready)?;
 
     let mass = SystemFactors {
         mass: 1.0,
         damping: 0.0,
         stiffness: 0.0,
     };
-    let step = newmark::system_factors(config.tau)?;
+    let step = agree_result(ctx, newmark::system_factors(config.tau))?;
     let mass_diag = jacobi(ctx, grid, &mut exchange, &free, &|grid, i, j, _| {
         newmark::diagonal_of(&data, mass, grid, i, j)
     })?;
@@ -265,7 +260,7 @@ pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> 
             &mut zeros,
             &mut load_now,
         )?;
-        free.restrict_into(&load_now, &mut short_b)?;
+        agree_result(ctx, free.restrict_into(&load_now, &mut short_b))?;
         let info = newmark::solve_linear(
             ctx,
             grid,
@@ -279,7 +274,7 @@ pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> 
             &mut workspace,
             config.threads,
         )?;
-        free.expand_into(&short_x, &mut motion.a)?;
+        agree_result(ctx, free.expand_into(&short_x, &mut motion.a))?;
         residual = info.residual;
         iterations = info.iterations;
     }
@@ -427,10 +422,13 @@ fn step_count(time_end: f64, tau: f64) -> ProjectResult<u64> {
 }
 
 fn read_motion(ctx: &Context, config: &Config, data: &Data, n: usize) -> ProjectResult<Motion> {
-    let path = config
-        .checkpoint
-        .as_ref()
-        .ok_or_else(|| ProjectError::InvalidArgs("для продолжения нужен --checkpoint".into()))?;
+    let path = agree_result(
+        ctx,
+        config
+            .checkpoint
+            .as_ref()
+            .ok_or_else(|| ProjectError::InvalidArgs("для продолжения нужен --checkpoint".into())),
+    )?;
     let missing = !path.exists();
     if ctx.allreduce_sum(if missing { 1.0 } else { 0.0 }) != 0.0 {
         return Err(ProjectError::InvalidArgs(
@@ -440,16 +438,21 @@ fn read_motion(ctx: &Context, config: &Config, data: &Data, n: usize) -> Project
     let state = with_file(ctx, path, FileMode::Read, |file| {
         read_checkpoint(ctx, file, data)
     })?;
-    if (state.header.tau - config.tau).abs() > 1e-12 * config.tau {
-        return Err(ProjectError::InvalidArgs(
+    let ready = if (state.header.tau - config.tau).abs() > 1e-12 * config.tau {
+        Err(ProjectError::InvalidArgs(
             "шаг контрольной точки не совпал с --tau".into(),
-        ));
-    }
-    if state.deflection.len() != n || state.velocity.len() != n || state.acceleration.len() != n {
-        return Err(ProjectError::DimensionMismatch(
+        ))
+    } else if state.deflection.len() != n
+        || state.velocity.len() != n
+        || state.acceleration.len() != n
+    {
+        Err(ProjectError::DimensionMismatch(
             "кусок контрольной точки не совпал с полосой".into(),
-        ));
-    }
+        ))
+    } else {
+        Ok(())
+    };
+    agree_result(ctx, ready)?;
     Ok(Motion {
         d: state.deflection,
         v: state.velocity,

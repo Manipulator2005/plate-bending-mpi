@@ -2,6 +2,7 @@
 
 use std::process::ExitCode;
 
+use plate_bending::DistributedOperatorsAndCheckpoint::agree_result;
 use plate_bending::cli::vibrations::Config;
 use plate_bending::mpi::Context;
 use plate_bending::{Stage, run};
@@ -14,7 +15,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let result = Config::from_args(std::env::args_os())
+    let result = agree_result(&ctx, Config::from_args(std::env::args_os()))
         .and_then(|config| run(Stage::Vibration(&ctx, &config)).map(|_| ()));
     match result {
         Ok(()) => ExitCode::SUCCESS,

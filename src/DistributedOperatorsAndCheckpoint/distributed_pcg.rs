@@ -4,6 +4,7 @@
 //! локально. Скалярные произведения и нормы суммируются по процессам:
 //! у всех рангов одни и те же \(\alpha\), \(\beta\) и решение об останове.
 
+use super::agree_result;
 use crate::ReductionAndSolution::pcg::{PcgInfo, StopStatus, compute_residual, stop_check};
 use crate::ReductionAndSolution::reduction::{axpy, dot};
 use crate::errors::{ProjectError, ProjectResult};
@@ -109,28 +110,34 @@ pub fn pcg_solve(
     workspace: &mut PcgWorkspace,
     nthreads: usize,
 ) -> ProjectResult<PcgInfo> {
-    if x.len() != b.len() {
-        return Err(ProjectError::DimensionMismatch(
+    let ready = if x.len() != b.len() {
+        Err(ProjectError::DimensionMismatch(
             "Vectors' sizes are not equal in distributed pcg_solve".into(),
-        ));
-    }
-    if workspace.len() != x.len() {
-        return Err(ProjectError::DimensionMismatch(format!(
+        ))
+    } else if workspace.len() != x.len() {
+        Err(ProjectError::DimensionMismatch(format!(
             "distributed pcg workspace length {}, expected {}",
             workspace.len(),
             x.len()
-        )));
-    }
-    if nthreads == 0 {
-        return Err(ProjectError::InvalidArgs(
+        )))
+    } else if nthreads == 0 {
+        Err(ProjectError::InvalidArgs(
             "distributed pcg_solve needs at least one thread".into(),
-        ));
-    }
+        ))
+    } else {
+        Ok(())
+    };
+    agree_result(ctx, ready)?;
+
+    // Пользовательские операции могут вернуть ошибку только на части рангов.
+    // Согласуем её до следующего глобального скалярного произведения.
+    let operator = |u: &[f64], v: &mut [f64]| agree_result(ctx, operator(u, v));
+    let prec = |r: &[f64], z: &mut [f64]| agree_result(ctx, prec(r, z));
 
     let mut iter_num = 0usize;
     let PcgWorkspace { residual, z, p, ap } = workspace;
 
-    compute_residual(operator, x, b, residual)?;
+    compute_residual(&operator, x, b, residual)?;
     let b_norm = global_norm(ctx, b, nthreads)?;
     prec(residual, z)?;
     p.copy_from_slice(z);
@@ -138,7 +145,7 @@ pub fn pcg_solve(
     let mut r_norm;
     loop {
         if iter_num >= MAX_ITER {
-            compute_residual(operator, x, b, ap)?;
+            compute_residual(&operator, x, b, ap)?;
             r_norm = global_norm(ctx, ap, nthreads)?;
             if stop_check(r_norm, b_norm, iter_num)? == StopStatus::Success {
                 break;
@@ -146,7 +153,7 @@ pub fn pcg_solve(
         }
         r_norm = global_norm(ctx, residual, nthreads)?;
         if r_norm <= ABS_TOL + REL_TOL * b_norm {
-            compute_residual(operator, x, b, ap)?;
+            compute_residual(&operator, x, b, ap)?;
             r_norm = global_norm(ctx, ap, nthreads)?;
             match stop_check(r_norm, b_norm, iter_num)? {
                 StopStatus::Success => break,
@@ -168,7 +175,7 @@ pub fn pcg_solve(
         let p_norm = global_norm(ctx, p, nthreads)?;
         let ap_norm = global_norm(ctx, ap, nthreads)?;
         if !delta.is_finite() || delta <= CURVATURE_FACTOR * f64::EPSILON * p_norm * ap_norm {
-            compute_residual(operator, x, b, residual)?;
+            compute_residual(&operator, x, b, residual)?;
             r_norm = global_norm(ctx, residual, nthreads)?;
             if stop_check(r_norm, b_norm, iter_num)? != StopStatus::Success {
                 return Err(ProjectError::Numerical(
