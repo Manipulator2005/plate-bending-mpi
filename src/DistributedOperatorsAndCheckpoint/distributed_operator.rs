@@ -185,35 +185,7 @@ fn mpi_operator(
     Ok(())
 }
 
-/// Полный matvec на полосе: обмен `u`, действие оператора, возврат сил на стык.
-///
-/// Длины проверяются до первого сообщения: иначе сосед остался бы ждать.
-pub fn apply_mpi_operator(
-    operator: &dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]>,
-    grid: &Grid,
-    ctx: &Context,
-    from_left: Option<&mut PersistentRecv<'_>>,
-    to_right: Option<&mut PersistentSend<'_>>,
-    force_to_left: Option<&mut PersistentSend<'_>>,
-    force_from_right: Option<&mut PersistentRecv<'_>>,
-    u: &[f64],
-    v: &mut [f64],
-) -> ProjectResult<()> {
-    exchange_and_apply(
-        operator,
-        grid,
-        ctx,
-        from_left,
-        to_right,
-        force_to_left,
-        force_from_right,
-        &mut ColumnBuffers::new(ctx, grid),
-        u,
-        v,
-    )
-}
-
-/// Тело [`apply_mpi_operator`] на готовых буферах стыка.
+/// Обменять перемещения, применить оператор и вернуть силы на стык.
 #[allow(clippy::too_many_arguments)]
 fn exchange_and_apply(
     operator: &dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]>,
