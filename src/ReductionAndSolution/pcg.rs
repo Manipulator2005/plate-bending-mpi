@@ -5,8 +5,7 @@
 
 use crate::errors::ProjectError;
 use crate::errors::ProjectResult;
-use crate::ReductionAndSolution::reduction::{axpy, dot, norm};
-use rayon::prelude::*;
+use crate::parallel::ParallelContext;
 
 /// Абсолютная часть критерия остановки для безразмерных проверок.
 const ABS_TOL: f64 = 1e-10;
@@ -127,47 +126,52 @@ pub fn pcg_solve(
     b: &[f64],
     nthreads: usize,
 ) -> ProjectResult<PcgInfo> {
+    let pool = ParallelContext::new(nthreads)?;
+    pcg_in_pool(prec, operator, x, b, &pool)
+}
+
+pub(crate) fn pcg_in_pool(
+    prec: &dyn Fn(&[f64], &mut [f64]) -> ProjectResult<()>,
+    operator: &dyn Fn(&[f64], &mut [f64]) -> ProjectResult<()>,
+    x: &mut [f64],
+    b: &[f64],
+    pool: &ParallelContext,
+) -> ProjectResult<PcgInfo> {
     if x.len() != b.len() {
         return Err(ProjectError::DimensionMismatch(
             "Vectors' sizes are not equal in pcg_solve".into(),
-        ));
-    }
-    if nthreads == 0 {
-        return Err(ProjectError::InvalidArgs(
-            "pcg_solve needs at least one thread".into(),
         ));
     }
     let mut iter_num = 0 as usize;
     // allocations before hot-cycle
     let mut residual = vec![0.0; x.len()];
     let mut z = vec![0.0; x.len()];
-    let mut p = vec![0.0; x.len()];
     let mut ap = vec![0.0; x.len()];
     // initializing vectors
     compute_residual(&operator, x, b, &mut residual)?;
-    let b_norm = norm(b, nthreads)?;
+    let b_norm = pool.norm(b)?;
     prec(&residual, &mut z)?;
-    p = z.clone();
+    let mut p = z.clone();
     let mut r_norm;
     loop {
         // stop checks
         if iter_num >= MAX_ITER {
             compute_residual(operator, x, b, &mut ap)?;
-            r_norm = norm(&ap, nthreads)?;
+            r_norm = pool.norm(&ap)?;
             if stop_check(r_norm, b_norm, iter_num)? == StopStatus::Success {
                 break;
             }
         }
-        r_norm = norm(&residual, nthreads)?;
+        r_norm = pool.norm(&residual)?;
         if r_norm <= ABS_TOL + REL_TOL * b_norm {
             compute_residual(operator, x, b, &mut ap)?;
-            r_norm = norm(&ap, nthreads)?;
+            r_norm = pool.norm(&ap)?;
             match stop_check(r_norm, b_norm, iter_num)? {
                 StopStatus::Success => break,
                 StopStatus::Continue => {
                     residual.copy_from_slice(&ap);
                     prec(&residual, &mut z)?;
-                    p = z.clone();
+                    p.copy_from_slice(&z);
                     continue;
                 }
             }
@@ -177,12 +181,12 @@ pub fn pcg_solve(
             ));
         }
         operator(&p, &mut ap)?;
-        let delta = dot(&p, &ap, nthreads)?;
+        let delta = pool.dot(&p, &ap)?;
         if !delta.is_finite()
-            || delta <= CURVATURE_FACTOR * f64::EPSILON * norm(&p, nthreads)? * norm(&ap, nthreads)?
+            || delta <= CURVATURE_FACTOR * f64::EPSILON * pool.norm(&p)? * pool.norm(&ap)?
         {
             compute_residual(operator, x, b, &mut residual)?;
-            r_norm = norm(&residual, nthreads)?;
+            r_norm = pool.norm(&residual)?;
             if stop_check(r_norm, b_norm, iter_num)? != StopStatus::Success {
                 return Err(ProjectError::Numerical(
                     "nonpositive curvature p'Ap in conjugate gradients".into(),
@@ -194,7 +198,7 @@ pub fn pcg_solve(
         iter_num += 1;
 
         // r'z to store
-        let denom_for_beta = dot(&residual, &z, nthreads)?;
+        let denom_for_beta = pool.dot(&residual, &z)?;
         if !denom_for_beta.is_finite() || denom_for_beta <= 0.0 {
             return Err(ProjectError::Numerical(
                 "nonpositive r'z in conjugate gradients".into(),
@@ -207,19 +211,18 @@ pub fn pcg_solve(
             ));
         }
         // x = x + alpha * p
-        axpy(&p, x, alpha, nthreads)?;
+        pool.axpy(&p, x, alpha)?;
         // r = r - alpha * Ap
-        axpy(&ap, &mut residual, -alpha, nthreads)?;
+        pool.axpy(&ap, &mut residual, -alpha)?;
         prec(&residual, &mut z)?;
-        let beta = dot(&residual, &z, nthreads)? / denom_for_beta;
+        let beta = pool.dot(&residual, &z)? / denom_for_beta;
         if !beta.is_finite() {
             return Err(ProjectError::Numerical(
                 "non-finite direction coefficient in conjugate gradients".into(),
             ));
         }
         // p = z + beta * p
-        p.par_iter_mut().for_each(|a| *a *= beta);
-        p = z.par_iter().zip(p.par_iter()).map(|(a, b)| a + b).collect();
+        pool.combine_direction(&z, &mut p, beta);
     }
 
     Ok(PcgInfo {
