@@ -3,6 +3,7 @@
 //! След шарнира равен нулю, нагрузка — постоянная `q` из [`Data`],
 //! краевых моментов нет.
 
+use crate::parallel::ParallelContext;
 use std::time::Instant;
 
 use crate::ElementalFormsOfLoadAndSupport::bc::hinge_mask;
@@ -10,8 +11,7 @@ use crate::ElementalFormsOfLoadAndSupport::free::{apply_free, free_diagonal, red
 use crate::ElementalFormsOfLoadAndSupport::load::assemble_load;
 use crate::ElementalFormsOfLoadAndSupport::reactions::reactions;
 use crate::ReductionAndSolution::moments::BFSbasis;
-use crate::ReductionAndSolution::pcg::pcg_solve;
-use crate::ReductionAndSolution::reduction::norm;
+use crate::ReductionAndSolution::pcg::pcg_in_pool;
 use crate::data::Data;
 use crate::errors::{ProjectError, ProjectResult};
 
@@ -35,7 +35,7 @@ pub struct Solution {
 ///
 /// # Arguments
 /// - `data`: безразмерные пластина, подушка и постоянное давление.
-/// - `nthreads`: число кусков Rayon. Не меньше 1.
+/// - `nthreads`: число рабочих потоков Rayon. Не меньше 1.
 ///
 /// # Description
 /// След шарнира равен нулю. Нагрузка — постоянная `q` из `data`.
@@ -62,12 +62,12 @@ pub struct Solution {
 /// assert!(solution.residual < 1e-8);
 /// ```
 pub fn solve(data: &Data, nthreads: usize) -> ProjectResult<Solution> {
-    if nthreads == 0 {
-        return Err(ProjectError::InvalidArgs(
-            "solve needs at least one thread".into(),
-        ));
-    }
+    let pool = ParallelContext::new(nthreads)?;
+    pool.install(|| solve_in_pool(data, &pool))
+}
 
+fn solve_in_pool(data: &Data, pool: &ParallelContext) -> ProjectResult<Solution> {
+    let nthreads = pool.nthreads();
     let started = Instant::now();
     let grid = data.grid();
     let mask = hinge_mask(grid);
@@ -90,7 +90,7 @@ pub fn solve(data: &Data, nthreads: usize) -> ProjectResult<Solution> {
     }
 
     let mut x = vec![0.0; mask.free.len()];
-    let info = pcg_solve(
+    let info = pcg_in_pool(
         &|residual, z| {
             for (zi, (&ri, &aii)) in z.iter_mut().zip(residual.iter().zip(diag.iter())) {
                 *zi = ri / aii;
@@ -104,7 +104,7 @@ pub fn solve(data: &Data, nthreads: usize) -> ProjectResult<Solution> {
         },
         &mut x,
         &rhs,
-        nthreads,
+        pool,
     )?;
 
     let displacement = mask.expand(&x)?;
@@ -119,7 +119,7 @@ pub fn solve(data: &Data, nthreads: usize) -> ProjectResult<Solution> {
         nthreads,
     )?;
     let free_residual: Vec<f64> = mask.free.iter().map(|&index| reactions[index]).collect();
-    let residual = norm(&free_residual, nthreads)?;
+    let residual = pool.norm(&free_residual)?;
     let moments = element_moments(data, &displacement)?;
 
     Ok(Solution {
