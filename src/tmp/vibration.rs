@@ -8,6 +8,7 @@ use crate::data::Data;
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
 use crate::mpi::Context;
+use crate::parallel::ParallelContext;
 use crate::tmp::newmark::{self, SystemFactors};
 
 pub(crate) fn with_viscosity(data: &Data) -> ProjectResult<Data> {
@@ -38,6 +39,7 @@ pub(crate) fn with_viscosity(data: &Data) -> ProjectResult<Data> {
 
 pub(crate) fn mechanical_energy(
     ctx: &Context,
+    pool: &ParallelContext,
     grid: &Grid,
     exchange: &mut StripExchange<'_>,
     data: &Data,
@@ -58,7 +60,7 @@ pub(crate) fn mechanical_energy(
         velocity,
         scratch,
     )?;
-    let kinetic = newmark::dot(ctx, velocity, scratch);
+    let kinetic = newmark::global_dot(ctx, pool, velocity, scratch)?;
     newmark::apply_coeff(
         ctx,
         grid,
@@ -68,7 +70,7 @@ pub(crate) fn mechanical_energy(
         deflection,
         scratch,
     )?;
-    let potential = newmark::dot(ctx, deflection, scratch);
+    let potential = newmark::global_dot(ctx, pool, deflection, scratch)?;
     let value = newmark::energy(kinetic, potential);
     if value.is_finite() {
         Ok(value)

@@ -13,12 +13,15 @@
 //! `M + τ/2 C + τ²/4 K` через распределённый PCG, коррекция, работа и потери.
 
 use crate::BfsAndGeometry::bending::{bending_matrix, element_bending_action};
-use crate::DistributedOperatorsAndCheckpoint::{OwnedFree, PcgWorkspace, StripExchange};
+use crate::DistributedOperatorsAndCheckpoint::{
+    OwnedFree, PcgWorkspace, StripExchange, agree_result,
+};
 use crate::ReductionAndSolution::pcg::PcgInfo;
 use crate::data::Data;
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
 use crate::mpi::Context;
+use crate::parallel::ParallelContext;
 use crate::solver::solve_owned;
 use crate::tmp::forms::{
     element_load, element_mass_action, element_mass_diagonal, element_support_action,
@@ -125,7 +128,7 @@ pub fn step(
     previous_v: &mut [f64],
     work: &mut f64,
     loss: &mut f64,
-    nthreads: usize,
+    pool: &ParallelContext,
 ) -> ProjectResult<PcgInfo> {
     previous_v.copy_from_slice(v);
     let amplitude = data.q() * (OMEGA * time).cos();
@@ -141,7 +144,7 @@ pub fn step(
     free.restrict_into(stiff, short_b)?;
     free.restrict_into(a, short_x)?;
     let info = solve_linear(
-        ctx, grid, free, exchange, data, factors, step_diag, short_x, short_b, workspace, nthreads,
+        ctx, grid, free, exchange, data, factors, step_diag, short_x, short_b, workspace, pool,
     )?;
     free.expand_into(short_x, a)?;
     correct(tau, d, v, a)?;
@@ -149,9 +152,9 @@ pub fn step(
     for (slot, &next) in load_now.iter_mut().zip(load_next.iter()) {
         *slot = 0.5 * (*slot + next);
     }
-    *work += tau * dot(ctx, previous_v, load_now);
+    *work += tau * global_dot(ctx, pool, previous_v, load_now)?;
     apply_coeff(ctx, grid, exchange, data, damping(), previous_v, damp)?;
-    *loss += tau * dot(ctx, previous_v, damp);
+    *loss += tau * global_dot(ctx, pool, previous_v, damp)?;
     Ok(info)
 }
 
@@ -183,7 +186,7 @@ pub(crate) fn solve_linear(
     x: &mut [f64],
     b: &[f64],
     workspace: &mut PcgWorkspace,
-    nthreads: usize,
+    pool: &ParallelContext,
 ) -> ProjectResult<PcgInfo> {
     let prec = |residual: &[f64], z: &mut [f64]| {
         for (z_i, (&r_i, &a_ii)) in z.iter_mut().zip(residual.iter().zip(diag)) {
@@ -201,7 +204,7 @@ pub(crate) fn solve_linear(
         x,
         b,
         workspace,
-        nthreads,
+        pool,
     )
 }
 
@@ -283,9 +286,15 @@ pub(crate) fn diagonal_of(
     Ok(diag)
 }
 
-pub(crate) fn dot(ctx: &Context, left: &[f64], right: &[f64]) -> f64 {
-    let local = left.iter().zip(right).map(|(a, b)| a * b).sum();
-    ctx.allreduce_sum(local)
+/// Согласуем ошибки локальной редукции до суммирования по рангам.
+pub(crate) fn global_dot(
+    ctx: &Context,
+    pool: &ParallelContext,
+    a: &[f64],
+    b: &[f64],
+) -> ProjectResult<f64> {
+    let local = agree_result(ctx, pool.dot(a, b))?;
+    Ok(ctx.allreduce_sum(local))
 }
 
 fn action_of(
