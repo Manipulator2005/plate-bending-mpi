@@ -6,6 +6,7 @@ use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
 use crate::parallel::ParallelContext;
 use rayon::prelude::*;
+use std::ops::Range;
 
 /// Во всех векторах сначала идут свои степени свободы, затем левый ореол.
 pub struct LocalWorkspace {
@@ -14,6 +15,81 @@ pub struct LocalWorkspace {
 }
 
 impl LocalWorkspace {
+    /// Заполнить вклады элементов полосы `start..start + width` без вызовов MPI.
+    /// Левый столбец уже принят. После ошибки оператора перед редукцией
+    /// нужно заново успешно заполнить все буферы.
+    pub fn fill_partials(
+        &mut self,
+        grid: &Grid,
+        strip: Range<usize>,
+        u: &[f64],
+        left_column: &[f64],
+        operator: &(dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]> + Sync),
+        pool: &ParallelContext,
+    ) -> ProjectResult<()> {
+        if strip.start > strip.end || strip.end > grid.n_x() {
+            return Err(ProjectError::OutOfBounds(format!(
+                "Полоса {strip:?} вне сетки"
+            )));
+        }
+        let columns = owned_node_columns(strip.start, strip.len());
+        let owned = columns.len() * grid.column_dofs();
+        let halo = (columns.start - strip.start) * grid.column_dofs();
+        let elements = strip.len() * grid.n_y();
+        let chunks = self.partials.len();
+        if u.len() != owned
+            || left_column.len() != halo
+            || chunks != elements.min(pool.nthreads())
+            || self.partials.iter().any(|p| p.len() != owned + halo)
+        {
+            return Err(ProjectError::DimensionMismatch(
+                "Размеры входных векторов или partials не соответствуют полосе и пулу".into(),
+            ));
+        }
+        if chunks == 0 {
+            return Ok(());
+        }
+
+        // Нумерация в partial: сначала свои узлы по строкам, затем левый стык.
+        let local_slot = |global: usize| {
+            let node = global / 4;
+            let x = node % grid.x_lines().len();
+            let y = node / grid.x_lines().len();
+            if x < columns.start {
+                owned + 4 * y + global % 4
+            } else {
+                4 * (y * columns.len() + (x - columns.start)) + global % 4
+            }
+        };
+        pool.install(|| {
+            self.partials
+                .par_iter_mut()
+                .enumerate()
+                .try_for_each(|(chunk, partial)| {
+                    partial.fill(0.0);
+                    let start = chunk * elements / chunks;
+                    let end = (chunk + 1) * elements / chunks;
+                    for element in start..end {
+                        let i = strip.start + element / grid.n_y();
+                        let j = element % grid.n_y();
+                        let slots = grid.element_dofs(i, j)?.map(local_slot);
+                        let input = slots.map(|k| {
+                            if k < owned {
+                                u[k]
+                            } else {
+                                left_column[k - owned]
+                            }
+                        });
+                        let forces = operator(grid, i, j, &input)?;
+                        for (k, force) in slots.into_iter().zip(forces) {
+                            partial[k] += force;
+                        }
+                    }
+                    Ok(())
+                })
+        })
+    }
+
     /// Сложить готовые вклады кусков, перезаписав оба выходных вектора.
     /// Первые `force.len()` значений каждого куска принадлежат рангу,
     /// остальные — левому соседу.
@@ -89,6 +165,73 @@ impl LocalWorkspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parallel_assembly_matches_serial_on_uneven_strips() {
+        let grid = Grid::new(&[0., 1., 2., 3., 4., 5.], &[0., 1., 2., 3.]).unwrap();
+        let field: Vec<_> = (1..=grid.n_dofs()).map(|k| k as f64).collect();
+        let operator = |_: &Grid, i: usize, j: usize, x: &[f64; 16]| {
+            Ok(std::array::from_fn(|k| {
+                x[(k + 1) % 16] * (1 + i + 5 * j) as f64
+            }))
+        };
+        for (rank, strip, owned, halo) in [(0, 0..3, 0..4, 0..0), (1, 3..5, 4..6, 3..4)] {
+            // Эталон собираем в глобальной нумерации без локальных индексов.
+            let mut expected = vec![0.0; grid.n_dofs()];
+            for i in strip.clone() {
+                for j in 0..grid.n_y() {
+                    let dofs = grid.element_dofs(i, j).unwrap();
+                    let forces = operator(&grid, i, j, &dofs.map(|k| field[k])).unwrap();
+                    for (k, force) in dofs.into_iter().zip(forces) {
+                        expected[k] += force;
+                    }
+                }
+            }
+            let extract = |v: &[f64], cols: Range<usize>| {
+                v.chunks_exact(4 * grid.x_lines().len())
+                    .flat_map(|row| &row[4 * cols.start..4 * cols.end])
+                    .copied()
+                    .collect::<Vec<_>>()
+            };
+            let u = extract(&field, owned.clone());
+            let left = extract(&field, halo.clone());
+            for threads in [1, 4] {
+                let pool = ParallelContext::new(threads).unwrap();
+                let mut ws = LocalWorkspace::prepare(&grid, rank, 2, &pool).unwrap();
+                let mut force = vec![0.0; u.len()];
+                let mut force_left = vec![0.0; left.len()];
+                for _ in 0..2 {
+                    ws.fill_partials(&grid, strip.clone(), &u, &left, &operator, &pool)
+                        .unwrap();
+                    ws.reduce_into(&mut force, &mut force_left, &pool).unwrap();
+                    assert_eq!(force, extract(&expected, owned.clone()));
+                    assert_eq!(force_left, extract(&expected, halo.clone()));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fill_checks_sizes_skips_idle_ranks_and_propagates_errors() {
+        let grid = Grid::new(&[0., 1., 2.], &[0., 1.]).unwrap();
+        let pool = ParallelContext::new(3).unwrap();
+        let fail = |_: &Grid, _: usize, _: usize, _: &[f64; 16]| {
+            Err(ProjectError::Numerical("ошибка элемента".into()))
+        };
+        let mut idle = LocalWorkspace::prepare(&grid, 2, 3, &pool).unwrap();
+        idle.fill_partials(&grid, 2..2, &[], &[], &fail, &pool)
+            .unwrap();
+        let mut ws = LocalWorkspace::prepare(&grid, 1, 3, &pool).unwrap();
+        let col = vec![0.0; grid.column_dofs()];
+        assert!(matches!(
+            ws.fill_partials(&grid, 1..2, &col, &[], &fail, &pool),
+            Err(ProjectError::DimensionMismatch(_))
+        ));
+        assert!(matches!(
+            ws.fill_partials(&grid, 1..2, &col, &col, &fail, &pool),
+            Err(ProjectError::Numerical(_))
+        ));
+    }
 
     #[test]
     fn reduces_owned_and_left_forces_without_accumulating_previous_results() {
