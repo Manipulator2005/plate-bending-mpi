@@ -5,6 +5,7 @@ use std::ops::Range;
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
 use crate::mpi::{Context, PersistentRecv, PersistentSend};
+use crate::parallel::ParallelContext;
 
 use super::agree_result;
 use super::distributed::{
@@ -12,6 +13,7 @@ use super::distributed::{
     prepare_receive_left_column, prepare_recv_right_force, prepare_send_left_force,
     prepare_send_right_column, split_grid,
 };
+use super::local_workspace::LocalWorkspace;
 use super::owned_free::OwnedFree;
 
 /// Четыре постоянных обмена стыка одной полосы и их буферы.
@@ -24,6 +26,8 @@ pub struct StripExchange<'a> {
     force_from_right: Option<PersistentRecv<'a>>,
     /// Буферы стыка: левый столбец `u`, правый столбец и силы для левого соседа.
     columns: ColumnBuffers,
+    workspace: LocalWorkspace,
+    pool: &'a ParallelContext,
     /// Два куска полосы для умножения на коротких векторах.
     owned_u: Vec<f64>,
     owned_v: Vec<f64>,
@@ -49,24 +53,31 @@ impl ColumnBuffers {
 }
 
 impl<'a> StripExchange<'a> {
-    pub fn new(ctx: &'a Context, grid: &Grid) -> Self {
+    /// Все ранги готовят буферы один раз, используя пул своего процесса.
+    pub fn new(ctx: &'a Context, grid: &Grid, pool: &'a ParallelContext) -> ProjectResult<Self> {
+        let workspace = agree_result(
+            ctx,
+            LocalWorkspace::prepare(grid, ctx.rank(), ctx.size(), pool),
+        )?;
         let (start, width) = split_grid(ctx.rank() as usize, ctx.size() as usize, grid);
         let owned_len = owned_node_columns(start, width).len() * grid.column_dofs();
-        Self {
+        Ok(Self {
             from_left: prepare_receive_left_column(ctx, grid),
             to_right: prepare_send_right_column(ctx, grid),
             force_to_left: prepare_send_left_force(ctx, grid),
             force_from_right: prepare_recv_right_force(ctx, grid),
             columns: ColumnBuffers::new(ctx, grid),
+            workspace,
+            pool,
             owned_u: vec![0.0; owned_len],
             owned_v: vec![0.0; owned_len],
-        }
+        })
     }
 
     /// Умножить оператор на кусок полосы `u` и записать результат в `v`.
     pub fn apply(
         &mut self,
-        operator: &dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]>,
+        operator: &(dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]> + Sync),
         grid: &Grid,
         ctx: &Context,
         u: &[f64],
@@ -81,6 +92,8 @@ impl<'a> StripExchange<'a> {
             self.force_to_left.as_mut(),
             self.force_from_right.as_mut(),
             &mut self.columns,
+            &mut self.workspace,
+            self.pool,
             u,
             v,
         )
@@ -92,7 +105,7 @@ impl<'a> StripExchange<'a> {
     /// обратно в короткий вектор той же длины.
     pub fn apply_free(
         &mut self,
-        operator: &dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]>,
+        operator: &(dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]> + Sync),
         grid: &Grid,
         ctx: &Context,
         free: &OwnedFree,
@@ -109,6 +122,8 @@ impl<'a> StripExchange<'a> {
             self.force_to_left.as_mut(),
             self.force_from_right.as_mut(),
             &mut self.columns,
+            &mut self.workspace,
+            self.pool,
             &self.owned_u,
             &mut self.owned_v,
         )?;
@@ -143,52 +158,27 @@ fn local_dof(grid: &Grid, columns: &Range<usize>, global: usize) -> Option<usize
         .then(|| 4 * ((i - columns.start) + columns.len() * j) + component)
 }
 
-/// Записать в `v` действие `operator` на куске поля `u` этого ранга.
-///
-/// `left_column` уже принят. Силы чужого левого столбца пишутся в `force_left`.
+/// Записать свои силы в `v`, а силы левого стыка в `force_left`.
+#[allow(clippy::too_many_arguments)]
 fn mpi_operator(
-    operator: &dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]>,
+    operator: &(dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]> + Sync),
     grid: &Grid,
-    ctx: &Context,
+    strip: Range<usize>,
     u: &[f64],
     left_column: &[f64],
     v: &mut [f64],
     force_left: &mut [f64],
+    workspace: &mut LocalWorkspace,
+    pool: &ParallelContext,
 ) -> ProjectResult<()> {
-    let (start, width) = split_grid(ctx.rank() as usize, ctx.size() as usize, grid);
-    // range столбцов для текущего ранга
-    let columns = owned_node_columns(start, width);
-    // если ранг не нулевой, то есть левый сосед, и у него есть столбец, который нам нужен
-    let interface = (width > 0 && start > 0).then_some(start..start + 1);
-    // обнулим v и force_left, чтобы аккумулировать силы
-    v.fill(0.0);
-    force_left.fill(0.0);
-    for i in start..start + width {
-        for j in 0..grid.n_y() {
-            let dofs = grid.element_dofs(i, j)?;
-            let local_u = element_values(grid, &columns, interface.as_ref(), u, left_column, dofs)?;
-            let local_f = operator(grid, i, j, &local_u)?;
-            for (global, force) in dofs.into_iter().zip(local_f) {
-                if let Some(index) = local_dof(grid, &columns, global) {
-                    v[index] += force;
-                } else if let Some(ref interface) = interface {
-                    let index = local_dof(grid, interface, global).ok_or_else(|| {
-                        ProjectError::OutOfBounds(format!(
-                            "dof {global} is outside the owned strip and the left column"
-                        ))
-                    })?;
-                    force_left[index] += force;
-                }
-            }
-        }
-    }
-    Ok(())
+    workspace.fill_partials(grid, strip, u, left_column, operator, pool)?;
+    workspace.reduce_into(v, force_left, pool)
 }
 
 /// Обменять перемещения, применить оператор и вернуть силы на стык.
 #[allow(clippy::too_many_arguments)]
 fn exchange_and_apply(
-    operator: &dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]>,
+    operator: &(dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]> + Sync),
     grid: &Grid,
     ctx: &Context,
     from_left: Option<&mut PersistentRecv<'_>>,
@@ -196,6 +186,8 @@ fn exchange_and_apply(
     force_to_left: Option<&mut PersistentSend<'_>>,
     force_from_right: Option<&mut PersistentRecv<'_>>,
     buffers: &mut ColumnBuffers,
+    workspace: &mut LocalWorkspace,
+    pool: &ParallelContext,
     u: &[f64],
     v: &mut [f64],
 ) -> ProjectResult<()> {
@@ -241,7 +233,17 @@ fn exchange_and_apply(
     // При локальной ошибке никто не должен ждать возврата сил.
     agree_result(
         ctx,
-        mpi_operator(operator, grid, ctx, u, left_u, v, force_left),
+        mpi_operator(
+            operator,
+            grid,
+            start..start + width,
+            u,
+            left_u,
+            v,
+            force_left,
+            workspace,
+            pool,
+        ),
     )?;
 
     // Сначала отдача сил налево, потом приём справа.
@@ -291,43 +293,6 @@ fn check_lengths(
         }
     }
     Ok(())
-}
-
-/// Шестнадцать перемещений элемента: свой столбец из `u`, левый стык из `left_column`.
-fn element_values(
-    grid: &Grid,
-    columns: &Range<usize>,
-    interface: Option<&Range<usize>>,
-    u: &[f64],
-    left_column: &[f64],
-    dofs: [usize; 16],
-) -> ProjectResult<[f64; 16]> {
-    let mut values = [0.0; 16];
-    for (slot, global) in values.iter_mut().zip(dofs) {
-        *slot = displacement(grid, columns, interface, u, left_column, global)?;
-    }
-    Ok(values)
-}
-
-/// Значение одной степени свободы: из своего куска или из левого столбца.
-fn displacement(
-    grid: &Grid,
-    columns: &Range<usize>,
-    interface: Option<&Range<usize>>,
-    u: &[f64],
-    left_column: &[f64],
-    global: usize,
-) -> ProjectResult<f64> {
-    if let Some(index) = local_dof(grid, columns, global) {
-        return Ok(u[index]);
-    }
-    let column = interface.ok_or_else(|| {
-        ProjectError::OutOfBounds(format!("dof {global} is outside the owned strip"))
-    })?;
-    let index = local_dof(grid, column, global).ok_or_else(|| {
-        ProjectError::OutOfBounds(format!("dof {global} is outside the left column"))
-    })?;
-    Ok(left_column[index])
 }
 
 #[cfg(test)]
