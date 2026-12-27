@@ -9,6 +9,7 @@ use plate_bending::cli::vibrations::Config;
 use plate_bending::data::Data;
 use plate_bending::errors::{ProjectError, ProjectResult};
 use plate_bending::mpi::Context;
+use plate_bending::parallel::ParallelContext;
 use plate_bending::{Stage, run};
 
 #[test]
@@ -65,13 +66,36 @@ fn one_rank_failure_stops_every_rank() {
             .is_err()
     );
 
+    let pool = agree_result(&ctx, ParallelContext::new(1)).unwrap();
     let mut workspace = PcgWorkspace::new(1);
     let copy = |x: &[f64], y: &mut [f64]| {
         y.copy_from_slice(x);
         Ok(())
     };
     let reject = |_: &[f64], _: &mut [f64]| local();
-    assert!(pcg_solve(&ctx, &reject, &copy, &mut [0.0], &[1.0], &mut workspace, 1).is_err());
-    assert!(pcg_solve(&ctx, &copy, &reject, &mut [0.0], &[1.0], &mut workspace, 1).is_err());
+    assert!(
+        pcg_solve(
+            &ctx,
+            &reject,
+            &copy,
+            &mut [0.0],
+            &[1.0],
+            &mut workspace,
+            &pool
+        )
+        .is_err()
+    );
+    assert!(
+        pcg_solve(
+            &ctx,
+            &copy,
+            &reject,
+            &mut [0.0],
+            &[1.0],
+            &mut workspace,
+            &pool
+        )
+        .is_err()
+    );
     ctx.barrier();
 }

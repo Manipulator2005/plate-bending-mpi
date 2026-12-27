@@ -2,13 +2,16 @@
 //! бинарник через mpirun -n 2, 3 и 5 (стык, неравные полосы, пустой ранг).
 
 use plate_bending::BfsAndGeometry::bending::element_bending_action;
-use plate_bending::DistributedOperatorsAndCheckpoint::{OwnedFree, PcgWorkspace, StripExchange};
+use plate_bending::DistributedOperatorsAndCheckpoint::{
+    OwnedFree, PcgWorkspace, StripExchange, agree_result,
+};
 use plate_bending::ElementalFormsOfLoadAndSupport::bc::hinge_mask;
 use plate_bending::ReductionAndSolution::pcg::pcg_solve;
 use plate_bending::data::Data;
 use plate_bending::errors::ProjectResult;
 use plate_bending::grid::Grid;
 use plate_bending::mpi::Context;
+use plate_bending::parallel::ParallelContext;
 use plate_bending::solver::{jacobi, solve_owned};
 use plate_bending::tmp::forms::{element_mass_action, element_support_action};
 use plate_bending::tmp::newmark::system_factors;
@@ -78,6 +81,7 @@ fn distributed_operators_jacobi_and_pcg_match_serial() -> ProjectResult<()> {
     let mask = hinge_mask(grid);
     let free = OwnedFree::new(grid, &ctx, &mask)?;
     let owned = owned_indices(grid, &ctx);
+    let pool = agree_result(&ctx, ParallelContext::new(1))?;
     let mut exchange = StripExchange::new(&ctx, grid);
 
     let stiffness = |g: &Grid, i, j, u: &[f64; 16]| {
@@ -210,7 +214,7 @@ fn distributed_operators_jacobi_and_pcg_match_serial() -> ProjectResult<()> {
             &mut solution,
             &local_b,
             &mut PcgWorkspace::new(free.len()),
-            1,
+            &pool,
         )?;
         // Независимо пересчитываем истинную невязку и ошибку решения.
         exchange.apply_free(op, grid, &ctx, &free, &solution, &mut result)?;
