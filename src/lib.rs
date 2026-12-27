@@ -30,6 +30,7 @@ pub mod errors;
 pub mod grid;
 pub mod io;
 pub mod mpi;
+pub mod parallel;
 pub mod solver;
 pub mod tmp;
 
