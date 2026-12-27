@@ -20,10 +20,11 @@ use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
 use crate::io::load_input;
 use crate::mpi::{Context, FileMode, with_file};
+use crate::parallel::ParallelContext;
 use crate::tmp::newmark::{self, SystemFactors};
 use crate::tmp::vibration;
 
-/// solve_owned(ctx, grid, free, exchange, operator, prec, x, b, workspace, nthreads) -> Result<PcgInfo, ProjectError>
+/// solve_owned(ctx, grid, free, exchange, operator, prec, x, b, workspace, pool) -> Result<PcgInfo, ProjectError>
 ///
 /// Решить систему второго этапа на свободных неизвестных полосы.
 ///
@@ -39,7 +40,7 @@ use crate::tmp::vibration;
 /// - `x`: короткий вектор решения. Итерация начинается с его содержимого.
 /// - `b`: короткая правая часть той же длины и в том же порядке, что `x`.
 /// - `workspace`: рабочие векторы длины `free.len()`.
-/// - `nthreads`: число потоков локальных `dot` и `axpy`. Не меньше 1.
+/// - `pool`: пул Rayon для локальных векторных операций.
 ///
 /// # Description
 /// Закреплённые номера при раскладке обнуляются, поэтому след шарнира
@@ -62,6 +63,7 @@ use crate::tmp::vibration;
 /// use plate_bending::ElementalFormsOfLoadAndSupport::bc::hinge_mask;
 /// use plate_bending::data::Data;
 /// use plate_bending::mpi::Context;
+/// use plate_bending::parallel::ParallelContext;
 /// use plate_bending::solver::solve_owned;
 ///
 /// let ctx = Context::initialize().unwrap();
@@ -73,6 +75,7 @@ use crate::tmp::vibration;
 /// let mut x = vec![0.0; free.len()];
 /// let b = vec![0.0; free.len()];
 /// let mut workspace = PcgWorkspace::new(free.len());
+/// let pool = ParallelContext::new(1).unwrap();
 /// let info = solve_owned(
 ///     &ctx,
 ///     grid,
@@ -86,7 +89,7 @@ use crate::tmp::vibration;
 ///     &mut x,
 ///     &b,
 ///     &mut workspace,
-///     1,
+///     &pool,
 /// )
 /// .unwrap();
 /// assert!(info.residual < 1e-8);
@@ -102,7 +105,7 @@ pub fn solve_owned(
     x: &mut [f64],
     b: &[f64],
     workspace: &mut PcgWorkspace,
-    nthreads: usize,
+    pool: &ParallelContext,
 ) -> ProjectResult<PcgInfo> {
     // Остальные размеры и число потоков проверяет сам распределённый PCG.
     let ready = if x.len() == free.len() {
@@ -121,7 +124,7 @@ pub fn solve_owned(
             .borrow_mut()
             .apply_free(operator, grid, ctx, free, x_short, y_short)
     };
-    distributed_pcg_solve(ctx, prec, &matvec, x, b, workspace, nthreads)
+    distributed_pcg_solve(ctx, prec, &matvec, x, b, workspace, pool)
 }
 
 /// jacobi(ctx, grid, exchange, free, diagonal) -> Result<Vec<f64>, ProjectError>
@@ -238,6 +241,7 @@ pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> 
     let step_diag = jacobi(ctx, grid, &mut exchange, &free, &|grid, i, j, _| {
         newmark::diagonal_of(&data, step, grid, i, j)
     })?;
+    let pool = agree_result(ctx, ParallelContext::new(config.threads))?;
     let mut workspace = PcgWorkspace::new(free.len());
     let mut short_x = vec![0.0; free.len()];
     let mut short_b = vec![0.0; free.len()];
@@ -272,7 +276,7 @@ pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> 
             &mut short_x,
             &short_b,
             &mut workspace,
-            config.threads,
+            &pool,
         )?;
         agree_result(ctx, free.expand_into(&short_x, &mut motion.a))?;
         residual = info.residual;
@@ -283,6 +287,7 @@ pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> 
     let mut loss = 0.0;
     let energy_start = vibration::mechanical_energy(
         ctx,
+        &pool,
         grid,
         &mut exchange,
         &data,
@@ -334,7 +339,7 @@ pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> 
             &mut previous_v,
             &mut work,
             &mut loss,
-            config.threads,
+            &pool,
         )?;
         motion.completed += 1;
         // Время — число шагов на шаг, а не сумма: сумма копит округление.
@@ -350,6 +355,7 @@ pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> 
                 motion.time,
                 vibration::mechanical_energy(
                     ctx,
+                    &pool,
                     grid,
                     &mut exchange,
                     &data,
@@ -368,6 +374,7 @@ pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> 
 
     let energy_end = vibration::mechanical_energy(
         ctx,
+        &pool,
         grid,
         &mut exchange,
         &data,
@@ -464,7 +471,7 @@ fn read_motion(ctx: &Context, config: &Config, data: &Data, n: usize) -> Project
 
 #[cfg(test)]
 mod tests {
-    use super::solve_owned;
+    use super::{ParallelContext, solve_owned};
     use crate::BfsAndGeometry::bending::element_bending_action;
     use crate::DistributedOperatorsAndCheckpoint::{OwnedFree, PcgWorkspace, StripExchange};
     use crate::ElementalFormsOfLoadAndSupport::bc::hinge_mask;
@@ -542,6 +549,7 @@ mod tests {
         };
 
         let mut x = vec![0.0; free.len()];
+        let pool = ParallelContext::new(1).unwrap();
         let mut workspace = PcgWorkspace::new(free.len());
         let mut exchange = StripExchange::new(&ctx, grid);
         let info = solve_owned(
@@ -554,7 +562,7 @@ mod tests {
             &mut x,
             &b,
             &mut workspace,
-            1,
+            &pool,
         )
         .unwrap();
         assert!(info.residual < 1e-8, "residual {}", info.residual);
@@ -586,7 +594,7 @@ mod tests {
                 &mut [],
                 &b,
                 &mut workspace,
-                1,
+                &pool,
             )
             .is_err()
         );
