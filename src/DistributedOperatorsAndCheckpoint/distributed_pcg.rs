@@ -6,9 +6,9 @@
 
 use super::agree_result;
 use crate::ReductionAndSolution::pcg::{PcgInfo, StopStatus, compute_residual, stop_check};
-use crate::ReductionAndSolution::reduction::{axpy, dot};
 use crate::errors::{ProjectError, ProjectResult};
 use crate::mpi::Context;
+use crate::parallel::ParallelContext;
 
 /// Абсолютная часть критерия остановки.
 const ABS_TOL: f64 = 1e-10;
@@ -47,35 +47,17 @@ impl PcgWorkspace {
 }
 
 /// Скалярное произведение по всем рангам: сумма локальных вкладов.
-fn global_dot(ctx: &Context, a: &[f64], b: &[f64], nthreads: usize) -> ProjectResult<f64> {
-    let local = dot(a, b, nthreads)?;
+fn global_dot(ctx: &Context, a: &[f64], b: &[f64], pool: &ParallelContext) -> ProjectResult<f64> {
+    let local = pool.dot(a, b)?;
     Ok(ctx.allreduce_sum(local))
 }
 
 /// Норма \(\ell_2\) по всем рангам.
-fn global_norm(ctx: &Context, a: &[f64], nthreads: usize) -> ProjectResult<f64> {
-    Ok(global_dot(ctx, a, a, nthreads)?.sqrt())
+fn global_norm(ctx: &Context, a: &[f64], pool: &ParallelContext) -> ProjectResult<f64> {
+    Ok(global_dot(ctx, a, a, pool)?.sqrt())
 }
 
-/// `y ← y + a x` на куске ранга.
-///
-/// Ранг без неизвестных пропускает вызов: `axpy` не принимает пустой срез.
-/// В суммах по процессам такой ранг участвует нулём.
-fn local_axpy(x: &[f64], y: &mut [f64], a: f64, nthreads: usize) -> ProjectResult<()> {
-    if x.is_empty() && y.is_empty() {
-        return Ok(());
-    }
-    axpy(x, y, a, nthreads)
-}
-
-/// `p ← z + β p` на куске ранга.
-fn combine_direction(z: &[f64], p: &mut [f64], beta: f64) {
-    for (pi, &zi) in p.iter_mut().zip(z.iter()) {
-        *pi = zi + beta * *pi;
-    }
-}
-
-/// pcg_solve(ctx, prec, operator, x, b, workspace, nthreads) -> Result<PcgInfo, ProjectError>
+/// pcg_solve(ctx, prec, operator, x, b, workspace, pool) -> Result<PcgInfo, ProjectError>
 ///
 /// Распределённый предобусловленный метод сопряжённых градиентов.
 ///
@@ -87,7 +69,7 @@ fn combine_direction(z: &[f64], p: &mut [f64], beta: f64) {
 /// - `x`: кусок решения этого ранга. Итерация начинается с его текущего содержимого.
 /// - `b`: кусок правой части. Длина совпадает с `x`.
 /// - `workspace`: рабочие векторы длины `x.len()`, см. [`PcgWorkspace::new`].
-/// - `nthreads`: число потоков локальных `dot`/`axpy`. Не меньше 1.
+/// - `pool`: пул Rayon для локальных векторных операций.
 ///
 /// # Description
 /// Векторы `x`, `r`, `z`, `p`, `Ap` обновляются только на своих неизвестных.
@@ -108,7 +90,7 @@ pub fn pcg_solve(
     x: &mut [f64],
     b: &[f64],
     workspace: &mut PcgWorkspace,
-    nthreads: usize,
+    pool: &ParallelContext,
 ) -> ProjectResult<PcgInfo> {
     let ready = if x.len() != b.len() {
         Err(ProjectError::DimensionMismatch(
@@ -120,14 +102,11 @@ pub fn pcg_solve(
             workspace.len(),
             x.len()
         )))
-    } else if nthreads == 0 {
-        Err(ProjectError::InvalidArgs(
-            "distributed pcg_solve needs at least one thread".into(),
-        ))
     } else {
         Ok(())
     };
     agree_result(ctx, ready)?;
+    let PcgWorkspace { residual, z, p, ap } = workspace;
 
     // Пользовательские операции могут вернуть ошибку только на части рангов.
     // Согласуем её до следующего глобального скалярного произведения.
@@ -135,10 +114,9 @@ pub fn pcg_solve(
     let prec = |r: &[f64], z: &mut [f64]| agree_result(ctx, prec(r, z));
 
     let mut iter_num = 0usize;
-    let PcgWorkspace { residual, z, p, ap } = workspace;
 
     compute_residual(&operator, x, b, residual)?;
-    let b_norm = global_norm(ctx, b, nthreads)?;
+    let b_norm = global_norm(ctx, b, pool)?;
     prec(residual, z)?;
     p.copy_from_slice(z);
 
@@ -146,15 +124,15 @@ pub fn pcg_solve(
     loop {
         if iter_num >= MAX_ITER {
             compute_residual(&operator, x, b, ap)?;
-            r_norm = global_norm(ctx, ap, nthreads)?;
+            r_norm = global_norm(ctx, ap, pool)?;
             if stop_check(r_norm, b_norm, iter_num)? == StopStatus::Success {
                 break;
             }
         }
-        r_norm = global_norm(ctx, residual, nthreads)?;
+        r_norm = global_norm(ctx, residual, pool)?;
         if r_norm <= ABS_TOL + REL_TOL * b_norm {
             compute_residual(&operator, x, b, ap)?;
-            r_norm = global_norm(ctx, ap, nthreads)?;
+            r_norm = global_norm(ctx, ap, pool)?;
             match stop_check(r_norm, b_norm, iter_num)? {
                 StopStatus::Success => break,
                 StopStatus::Continue => {
@@ -171,12 +149,12 @@ pub fn pcg_solve(
         }
 
         operator(p, ap)?;
-        let delta = global_dot(ctx, p, ap, nthreads)?;
-        let p_norm = global_norm(ctx, p, nthreads)?;
-        let ap_norm = global_norm(ctx, ap, nthreads)?;
+        let delta = global_dot(ctx, p, ap, pool)?;
+        let p_norm = global_norm(ctx, p, pool)?;
+        let ap_norm = global_norm(ctx, ap, pool)?;
         if !delta.is_finite() || delta <= CURVATURE_FACTOR * f64::EPSILON * p_norm * ap_norm {
             compute_residual(&operator, x, b, residual)?;
-            r_norm = global_norm(ctx, residual, nthreads)?;
+            r_norm = global_norm(ctx, residual, pool)?;
             if stop_check(r_norm, b_norm, iter_num)? != StopStatus::Success {
                 return Err(ProjectError::Numerical(
                     "nonpositive curvature p'Ap in conjugate gradients".into(),
@@ -187,7 +165,7 @@ pub fn pcg_solve(
 
         iter_num += 1;
 
-        let denom_for_beta = global_dot(ctx, residual, z, nthreads)?;
+        let denom_for_beta = global_dot(ctx, residual, z, pool)?;
         if !denom_for_beta.is_finite() || denom_for_beta <= 0.0 {
             return Err(ProjectError::Numerical(
                 "nonpositive r'z in conjugate gradients".into(),
@@ -201,18 +179,18 @@ pub fn pcg_solve(
         }
 
         // локально: x ← x + α p, r ← r − α Ap
-        local_axpy(p, x, alpha, nthreads)?;
-        local_axpy(ap, residual, -alpha, nthreads)?;
+        pool.axpy(p, x, alpha)?;
+        pool.axpy(ap, residual, -alpha)?;
         prec(residual, z)?;
 
-        let beta = global_dot(ctx, residual, z, nthreads)? / denom_for_beta;
+        let beta = global_dot(ctx, residual, z, pool)? / denom_for_beta;
         if !beta.is_finite() {
             return Err(ProjectError::Numerical(
                 "non-finite direction coefficient in conjugate gradients".into(),
             ));
         }
         // локально: p ← z + β p
-        combine_direction(z, p, beta);
+        pool.combine_direction(z, p, beta);
     }
 
     Ok(PcgInfo {
@@ -223,15 +201,16 @@ pub fn pcg_solve(
 
 #[cfg(test)]
 mod tests {
-    use super::local_axpy;
+    use super::ParallelContext;
 
     #[test]
     fn rank_without_unknowns_skips_the_update() {
-        local_axpy(&[], &mut [], 2.0, 3).unwrap();
+        let pool = ParallelContext::new(3).unwrap();
+        pool.axpy(&[], &mut [], 2.0).unwrap();
 
         let mut y = [1.0, 2.0, 3.0];
-        local_axpy(&[1.0, 1.0, 1.0], &mut y, 2.0, 2).unwrap();
+        pool.axpy(&[1.0, 1.0, 1.0], &mut y, 2.0).unwrap();
         assert_eq!(y, [3.0, 4.0, 5.0]);
-        assert!(local_axpy(&[1.0], &mut y, 2.0, 1).is_err());
+        assert!(pool.axpy(&[1.0], &mut y, 2.0).is_err());
     }
 }
