@@ -70,12 +70,12 @@ use crate::tmp::vibration;
 /// let data = Data::stage_one().unwrap();
 /// let grid = data.grid();
 /// let free = OwnedFree::new(grid, &ctx, &hinge_mask(grid)).unwrap();
-/// let mut exchange = StripExchange::new(&ctx, grid);
+/// let pool = ParallelContext::new(1).unwrap();
+/// let mut exchange = StripExchange::new(&ctx, grid, &pool).unwrap();
 /// let (d, nu) = (data.flexural(), data.nu());
 /// let mut x = vec![0.0; free.len()];
 /// let b = vec![0.0; free.len()];
 /// let mut workspace = PcgWorkspace::new(free.len());
-/// let pool = ParallelContext::new(1).unwrap();
 /// let info = solve_owned(
 ///     &ctx,
 ///     grid,
@@ -100,7 +100,7 @@ pub fn solve_owned(
     grid: &Grid,
     free: &OwnedFree,
     exchange: &mut StripExchange<'_>,
-    operator: &dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]>,
+    operator: &(dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]> + Sync),
     prec: &dyn Fn(&[f64], &mut [f64]) -> ProjectResult<()>,
     x: &mut [f64],
     b: &[f64],
@@ -150,6 +150,7 @@ pub fn solve_owned(
 /// ```
 /// use plate_bending::data::Data;
 /// use plate_bending::mpi::Context;
+/// use plate_bending::parallel::ParallelContext;
 /// use plate_bending::solver::jacobi;
 /// use plate_bending::DistributedOperatorsAndCheckpoint::{OwnedFree, StripExchange};
 /// use plate_bending::ElementalFormsOfLoadAndSupport::bc::hinge_mask;
@@ -161,7 +162,8 @@ pub fn solve_owned(
 /// let data = Data::stage_one().unwrap();
 /// let grid = data.grid();
 /// let free = OwnedFree::new(grid, &ctx, &hinge_mask(grid)).unwrap();
-/// let mut exchange = StripExchange::new(&ctx, grid);
+/// let pool = ParallelContext::new(1).unwrap();
+/// let mut exchange = StripExchange::new(&ctx, grid, &pool).unwrap();
 /// let diag = jacobi(&ctx, grid, &mut exchange, &free, &|_, _, _, _| Ok([1.0; 16])).unwrap();
 /// assert_eq!(diag.len(), free.len());
 /// assert!(diag.iter().all(|value| *value > 0.0));
@@ -171,7 +173,7 @@ pub fn jacobi(
     grid: &Grid,
     exchange: &mut StripExchange<'_>,
     free: &OwnedFree,
-    diagonal: &dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]>,
+    diagonal: &(dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]> + Sync),
 ) -> ProjectResult<Vec<f64>> {
     let zeros = vec![0.0; free.owned_len()];
     let mut owned = vec![0.0; free.owned_len()];
@@ -205,7 +207,8 @@ pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> 
     let grid = data.grid();
     let total = agree_result(ctx, step_count(config.time_end, config.tau))?;
     let free = agree_result(ctx, OwnedFree::new(grid, ctx, &hinge_mask(grid)))?;
-    let mut exchange = StripExchange::new(ctx, grid);
+    let pool = agree_result(ctx, ParallelContext::new(config.threads))?;
+    let mut exchange = StripExchange::new(ctx, grid, &pool)?;
     let mut output = report::open_output(ctx, config.output_path.as_deref(), config.resume)?;
 
     let n = free.owned_len();
@@ -241,7 +244,6 @@ pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> 
     let step_diag = jacobi(ctx, grid, &mut exchange, &free, &|grid, i, j, _| {
         newmark::diagonal_of(&data, step, grid, i, j)
     })?;
-    let pool = agree_result(ctx, ParallelContext::new(config.threads))?;
     let mut workspace = PcgWorkspace::new(free.len());
     let mut short_x = vec![0.0; free.len()];
     let mut short_b = vec![0.0; free.len()];
@@ -551,7 +553,7 @@ mod tests {
         let mut x = vec![0.0; free.len()];
         let pool = ParallelContext::new(1).unwrap();
         let mut workspace = PcgWorkspace::new(free.len());
-        let mut exchange = StripExchange::new(&ctx, grid);
+        let mut exchange = StripExchange::new(&ctx, grid, &pool).unwrap();
         let info = solve_owned(
             &ctx,
             grid,
