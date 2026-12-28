@@ -113,6 +113,21 @@ pub fn pcg_solve(
     workspace: &mut PcgWorkspace,
     pool: &ParallelContext,
 ) -> ProjectResult<PcgInfo> {
+    // Публичный оператор может вернуть ошибку только на одном ранге.
+    let operator = |u: &[f64], v: &mut [f64]| agree_result(ctx, operator(u, v));
+    pcg_solve_collective(ctx, prec, &operator, x, b, workspace, pool)
+}
+
+/// Оператор уже согласует ошибки на всех рангах до возврата из вызова.
+pub(crate) fn pcg_solve_collective(
+    ctx: &Context,
+    prec: &dyn Fn(&[f64], &mut [f64]) -> ProjectResult<()>,
+    operator: &dyn Fn(&[f64], &mut [f64]) -> ProjectResult<()>,
+    x: &mut [f64],
+    b: &[f64],
+    workspace: &mut PcgWorkspace,
+    pool: &ParallelContext,
+) -> ProjectResult<PcgInfo> {
     let ready = if x.len() != b.len() {
         Err(ProjectError::DimensionMismatch(
             "Vectors' sizes are not equal in distributed pcg_solve".into(),
@@ -129,14 +144,12 @@ pub fn pcg_solve(
     agree_result(ctx, ready)?;
     let PcgWorkspace { residual, z, p, ap } = workspace;
 
-    // Пользовательские операции могут вернуть ошибку только на части рангов.
-    // Согласуем её до следующего глобального скалярного произведения.
-    let operator = |u: &[f64], v: &mut [f64]| agree_result(ctx, operator(u, v));
+    // Предобусловливатель в обоих случаях может вернуть локальную ошибку.
     let prec = |r: &[f64], z: &mut [f64]| agree_result(ctx, prec(r, z));
 
     let mut iter_num = 0usize;
 
-    compute_residual(&operator, x, b, residual)?;
+    compute_residual(operator, x, b, residual)?;
     let b_norm = global_norm(ctx, b, pool)?;
     prec(residual, z)?;
     p.copy_from_slice(z);
@@ -144,7 +157,7 @@ pub fn pcg_solve(
     let mut r_norm;
     loop {
         if iter_num >= MAX_ITER {
-            compute_residual(&operator, x, b, ap)?;
+            compute_residual(operator, x, b, ap)?;
             r_norm = global_norm(ctx, ap, pool)?;
             if stop_check(r_norm, b_norm, iter_num)? == StopStatus::Success {
                 break;
@@ -152,7 +165,7 @@ pub fn pcg_solve(
         }
         r_norm = global_norm(ctx, residual, pool)?;
         if r_norm <= ABS_TOL + REL_TOL * b_norm {
-            compute_residual(&operator, x, b, ap)?;
+            compute_residual(operator, x, b, ap)?;
             r_norm = global_norm(ctx, ap, pool)?;
             match stop_check(r_norm, b_norm, iter_num)? {
                 StopStatus::Success => break,
@@ -174,7 +187,7 @@ pub fn pcg_solve(
         let p_norm = global_norm(ctx, p, pool)?;
         let ap_norm = global_norm(ctx, ap, pool)?;
         if !delta.is_finite() || delta <= CURVATURE_FACTOR * f64::EPSILON * p_norm * ap_norm {
-            compute_residual(&operator, x, b, residual)?;
+            compute_residual(operator, x, b, residual)?;
             r_norm = global_norm(ctx, residual, pool)?;
             if stop_check(r_norm, b_norm, iter_num)? != StopStatus::Success {
                 return Err(ProjectError::Numerical(

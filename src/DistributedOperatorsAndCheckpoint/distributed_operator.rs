@@ -125,6 +125,7 @@ impl<'a> StripExchange<'a> {
             &mut self.columns,
             &mut self.workspace,
             self.pool,
+            Ok(()),
             u,
             v,
         )
@@ -143,7 +144,15 @@ impl<'a> StripExchange<'a> {
         x_short: &[f64],
         y_short: &mut [f64],
     ) -> ProjectResult<()> {
-        agree_result(ctx, free.expand_into(x_short, &mut self.owned_u))?;
+        // До обмена проверяем и выход, чтобы после возврата сил
+        // ни один ранг не мог отдельно отказаться от сборки результата.
+        let ready = if y_short.len() != free.len() || self.owned_v.len() != free.owned_len() {
+            Err(ProjectError::DimensionMismatch(
+                "apply_free: incompatible output or strip length".into(),
+            ))
+        } else {
+            free.expand_into(x_short, &mut self.owned_u)
+        };
         exchange_and_apply(
             operator,
             grid,
@@ -155,10 +164,11 @@ impl<'a> StripExchange<'a> {
             &mut self.columns,
             &mut self.workspace,
             self.pool,
+            ready,
             &self.owned_u,
             &mut self.owned_v,
         )?;
-        agree_result(ctx, free.restrict_into(&self.owned_v, y_short))
+        free.restrict_into(&self.owned_v, y_short)
     }
 }
 
@@ -219,6 +229,7 @@ fn exchange_and_apply(
     buffers: &mut ColumnBuffers,
     workspace: &mut LocalWorkspace,
     pool: &ParallelContext,
+    prepared: ProjectResult<()>,
     u: &[f64],
     v: &mut [f64],
 ) -> ProjectResult<()> {
@@ -251,7 +262,7 @@ fn exchange_and_apply(
         check_lengths(grid, &columns, interface.as_ref(), u, left_u, v, force_left)
     };
     // До первого recv все ранги должны подтвердить готовность к обмену.
-    agree_result(ctx, ready)?;
+    agree_result(ctx, prepared.and(ready))?;
 
     if let Some(recv) = from_left {
         recv.recv(left_u);

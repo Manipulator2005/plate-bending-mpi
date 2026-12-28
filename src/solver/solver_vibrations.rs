@@ -10,9 +10,9 @@ use std::sync::Mutex;
 
 use super::report::{self, Segment};
 use crate::DistributedOperatorsAndCheckpoint::distributed_operator::prepare_owned;
+use crate::DistributedOperatorsAndCheckpoint::distributed_pcg::pcg_solve_collective;
 use crate::DistributedOperatorsAndCheckpoint::{
-    OwnedFree, PcgWorkspace, StripExchange, agree_result, pcg_solve as distributed_pcg_solve,
-    read_checkpoint, write_checkpoint,
+    OwnedFree, PcgWorkspace, StripExchange, agree_result, read_checkpoint, write_checkpoint,
 };
 use crate::ElementalFormsOfLoadAndSupport::bc::hinge_mask;
 use crate::ReductionAndSolution::pcg::PcgInfo;
@@ -126,7 +126,7 @@ pub fn solve_owned(
             .borrow_mut()
             .apply_free(operator, grid, ctx, free, x_short, y_short)
     };
-    distributed_pcg_solve(ctx, prec, &matvec, x, b, workspace, pool)
+    pcg_solve_collective(ctx, prec, &matvec, x, b, workspace, pool)
 }
 
 /// jacobi(ctx, grid, exchange, free, diagonal) -> Result<Vec<f64>, ProjectError>
