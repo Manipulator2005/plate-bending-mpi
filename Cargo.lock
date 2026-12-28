@@ -185,6 +185,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "course-inmost"
+version = "0.1.0"
+
+[[package]]
 name = "crossbeam-deque"
 version = "0.8.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -371,6 +375,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "core_affinity",
+ "course-inmost",
  "mpi",
  "rayon",
  "thiserror",

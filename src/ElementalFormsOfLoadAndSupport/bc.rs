@@ -76,13 +76,13 @@ impl BoundaryMask {
         assert!(g < self.free_index.len(), "номер {g} вне диапазона");
         matches!(self.free_index[g], Place::At(_))
     }
-    
+
     /// Закреплён ли глобальный номер `g`.
     pub fn is_fixed(&self, g: usize) -> bool {
         assert!(g < self.fixed_index.len(), "номер {g} вне диапазона");
         matches!(self.fixed_index[g], Place::At(_))
     }
-    
+
     /// Позиция номера `g` в `free`, если он там есть.
     pub fn free_position(&self, g: usize) -> Option<usize> {
         assert!(g < self.free_index.len(), "номер {g} вне диапазона");
@@ -91,7 +91,7 @@ impl BoundaryMask {
             Place::Absent => None,
         }
     }
-    
+
     /// Позиция номера `g` в `fixed`, если он там есть.
     pub fn fixed_position(&self, g: usize) -> Option<usize> {
         assert!(g < self.fixed_index.len(), "номер {g} вне диапазона");
@@ -100,7 +100,7 @@ impl BoundaryMask {
             Place::Absent => None,
         }
     }
-    
+
     /// Разложить короткий вектор свободных неизвестных в полный.
     ///
     /// Свободные номера получают `x_short` в порядке `free`. Закреплённые
@@ -124,7 +124,7 @@ impl BoundaryMask {
         }
         Ok(full)
     }
-    
+
     /// Взять из полного вектора свободные компоненты.
     ///
     /// Порядок совпадает с `self.free`. Длина результата — `self.free.len()`.
@@ -191,14 +191,13 @@ where
     let y_lines = grid.y_lines();
     let nx = grid.n_x();
     let ny = grid.n_y();
-    for i in 0..=nx {
-        for j in 0..=ny {
+    for (i, &x) in x_lines.iter().enumerate() {
+        for (j, &y) in y_lines.iter().enumerate() {
             if i == 0 || i == nx || j == 0 || j == ny {
-                let values = trace(x_lines[i], y_lines[j]);
+                let values = trace(x, y);
                 if !values.iter().all(|v| v.is_finite()) {
                     return Err(ProjectError::InvalidArgs(format!(
-                        "trace не конечен в узле ({i}, {j}) = ({}, {})",
-                        x_lines[i], y_lines[j]
+                        "trace не конечен в узле ({i}, {j}) = ({x}, {y})"
                     )));
                 }
             }
@@ -218,30 +217,30 @@ where
     let n_dofs = grid.n_dofs();
     let nx = grid.n_x();
     let ny = grid.n_y();
-    
+
     let mut free = Vec::<usize>::new();
     let mut fixed = Vec::<usize>::new();
     let mut dc = Vec::<f64>::new();
     let mut free_index = vec![Place::Absent; n_dofs];
     let mut fixed_index = vec![Place::Absent; n_dofs];
-    
+
     for i in 0..=nx {
         for j in 0..=ny {
             let on_left = i == 0;
             let on_right = i == nx;
             let on_bottom = j == 0;
             let on_top = j == ny;
-            
+
             // Внутренний узел: все четыре компоненты свободны.
             if !on_left && !on_right && !on_bottom && !on_top {
                 for d in 0..4 {
                     let g = 4 * grid.node(i, j).expect("узел внутри сетки") + d;
-                    free_index[g] = Place::At(free.len()); 
+                    free_index[g] = Place::At(free.len());
                     free.push(g);
                 }
                 continue;
             }
-            
+
             // Компоненты 0=w, 1=w_x, 2=w_y, 3=w_xy.
             //
             // Закрепляем:
@@ -254,14 +253,14 @@ where
             let fix_w = true;
             let fix_wx = on_bottom || on_top;
             let fix_wy = on_left || on_right;
-            
+
             let base = 4 * grid.node(i, j).expect("узел внутри сетки");
             let trace_values = if use_trace {
                 trace(grid.x_lines()[i], grid.y_lines()[j])
             } else {
                 [0.0; 4]
             };
-            
+
             let components_fixed = [fix_w, fix_wx, fix_wy, false];
             for d in 0..4 {
                 let g = base + d;
@@ -276,7 +275,7 @@ where
             }
         }
     }
-    
+
     BoundaryMask {
         free,
         fixed,
@@ -389,7 +388,10 @@ mod tests {
         let corners = [(0, 0), (4, 0), (4, 4), (0, 4)];
         for (i, j) in corners {
             let base = 4 * grid.node(i, j).unwrap();
-            assert!(mask.is_fixed(base), "угол ({i}, {j}): w должно быть закреплено");
+            assert!(
+                mask.is_fixed(base),
+                "угол ({i}, {j}): w должно быть закреплено"
+            );
             assert!(
                 mask.is_fixed(base + 1),
                 "угол ({i}, {j}): w_x должно быть закреплено"
@@ -486,8 +488,8 @@ mod tests {
     fn trace_puts_expected_values_on_boundary() {
         let data = Data::stage_one().unwrap();
         let grid = data.grid();
-        let mask = hinge_mask_with_trace(grid, |x, y| [x * x + y * y, 2.0 * x, 2.0 * y, 0.0])
-            .unwrap();
+        let mask =
+            hinge_mask_with_trace(grid, |x, y| [x * x + y * y, 2.0 * x, 2.0 * y, 0.0]).unwrap();
 
         // Угол (0, 0): w = 0, w_x = 0, w_y = 0, w_xy закреплена не будет.
         let base = 4 * grid.node(0, 0).unwrap();
@@ -497,7 +499,7 @@ mod tests {
 
         // Угол (4, 4) = (1, 1): w = 2, w_x = 2, w_y = 2.
         let base = 4 * grid.node(4, 4).unwrap();
-        let dc_w  = mask.fixed_position(base).unwrap();
+        let dc_w = mask.fixed_position(base).unwrap();
         let dc_wx = mask.fixed_position(base + 1).unwrap();
         let dc_wy = mask.fixed_position(base + 2).unwrap();
         assert!((mask.dc[dc_w] - 2.0).abs() < 1e-14);

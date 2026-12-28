@@ -9,9 +9,10 @@
 //! - [`BfsAndGeometry`] — базис Богонера–Фокса–Шмита и изгибная жёсткость;
 //! - [`ElementalFormsOfLoadAndSupport`] — нагрузка, подушка, шарнир и сборка;
 //! - [`ReductionAndSolution`] — метод сопряжённых градиентов и моменты;
+//! - [`ViscousFormAndNuma`] — вязкая форма, распределённый изгиб и геометрия INMOST;
 //! - [`DistributedOperatorsAndCheckpoint`] — полосы MPI, операторы и точка;
 //! - [`solver`] — статическое решение, система на полосе, диагональ Якоби, цикл по времени и отчёт;
-//! - [`tmp`] — шаг Ньюмарка и энергия других участников, пока ветки не слиты;
+//! - [`tmp`] — временные формы и шаг Ньюмарка до согласования интерфейсов;
 //! - [`io`] — чтение постановки и запись результата;
 //! - [`cli`] — аргументы командной строки обоих этапов;
 //! - [`mpi`] — обёртки MPI и контрольная точка.
@@ -24,6 +25,8 @@ pub mod DistributedOperatorsAndCheckpoint;
 pub mod ElementalFormsOfLoadAndSupport;
 #[allow(non_snake_case)]
 pub mod ReductionAndSolution;
+#[allow(non_snake_case)]
+pub mod ViscousFormAndNuma;
 pub mod cli;
 pub mod data;
 pub mod errors;

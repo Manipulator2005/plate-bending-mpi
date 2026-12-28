@@ -38,29 +38,10 @@ fn config(dir: &Path, steps: u64, resume: bool) -> Config {
 
 /// Та же вязкость, что у запуска: без неё контрольная сумма постановки не сойдётся.
 fn with_viscosity(data: &Data) -> ProjectResult<Data> {
+    let parameters = data.parameters();
     let grid = data.grid().clone();
     let lx = grid.lx();
-    Data::new(
-        grid,
-        data.flexural(),
-        data.nu(),
-        data.density(),
-        [
-            data.pillow().x0(),
-            data.pillow().x1(),
-            data.pillow().y0(),
-            data.pillow().y1(),
-        ],
-        data.ks(),
-        [
-            data.load().x0(),
-            data.load().x1(),
-            data.load().y0(),
-            data.load().y1(),
-        ],
-        data.q(),
-        move |x, _| 0.02 * (1.0 + x / lx),
-    )
+    Data::new(grid, parameters, move |x, _| 0.02 * (1.0 + x / lx))
 }
 
 fn vibrate(ctx: &Context, config: &Config) -> Segment {

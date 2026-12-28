@@ -21,6 +21,8 @@ pub mod distributed_operator;
 pub mod distributed_pcg;
 pub mod local_workspace;
 pub mod owned_free;
+pub(crate) mod report;
+pub(crate) mod solver_vibrations;
 
 pub use checkpoint::{
     CheckpointHeader, CheckpointState, HEADER_LEN, read_checkpoint, write_checkpoint,

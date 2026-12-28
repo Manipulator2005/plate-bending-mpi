@@ -1,10 +1,10 @@
 //! Статическое решение первого безразмерного примера, `Data::stage_one`.
 
-use plate_bending::data::Data;
-use plate_bending::solver::solve;
 use plate_bending::ElementalFormsOfLoadAndSupport::reactions::{
     load_integral, pillow_integral, total_lateral_force,
 };
+use plate_bending::data::Data;
+use plate_bending::solver::solve;
 
 #[test]
 fn stage_one_example() {
@@ -46,11 +46,13 @@ fn stage_one_example() {
     assert!(solution.residual < 1e-8, "residual {}", solution.residual);
     assert!(solution.seconds >= 0.0);
     assert!(solution.iterations > 0);
-    assert!(solution
-        .moments
-        .iter()
-        .flatten()
-        .all(|value| value.is_finite()));
+    assert!(
+        solution
+            .moments
+            .iter()
+            .flatten()
+            .all(|value| value.is_finite())
+    );
 
     let nx = grid.x_lines().len();
     let ny = grid.y_lines().len();

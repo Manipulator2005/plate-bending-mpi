@@ -5,9 +5,8 @@ edition = "2024"
 
 [dependencies]
 clap = "4.6.7"
+core_affinity = "0.8.3"
+course-inmost = { version = "0.1.0", path = "course-inmost/rust" }
 mpi = "0.8.2"
 rayon = "1.12.0"
 thiserror = "2.0.21"
-
-[target.'cfg(target_os = "linux")'.dependencies]
-core_affinity = "0.8.3"

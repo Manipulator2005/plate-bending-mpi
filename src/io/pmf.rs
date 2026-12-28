@@ -185,14 +185,14 @@ fn check_cells(
 
 fn cell_corners(bytes: &[u8], offset: usize, n_nodes: usize) -> ProjectResult<[usize; 4]> {
     let mut corners = [0; CORNERS];
-    for corner in 0..CORNERS {
+    for (corner, slot) in corners.iter_mut().enumerate() {
         let node = read_u32(bytes, offset + 4 * corner)? as usize;
         if node >= n_nodes {
             return Err(ProjectError::OutOfBounds(
                 "cell corner points outside the node list".into(),
             ));
         }
-        corners[corner] = node;
+        *slot = node;
     }
     Ok(corners)
 }
@@ -236,7 +236,7 @@ fn distinct_axes(nodes: &[(f64, f64)], corners: [usize; 4]) -> (Vec<f64>, Vec<f6
 }
 
 fn push_new(values: &mut Vec<f64>, value: f64) {
-    if !values.iter().any(|stored| *stored == value) {
+    if !values.contains(&value) {
         values.push(value);
     }
 }

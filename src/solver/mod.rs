@@ -6,9 +6,9 @@
 //! - [`execute`] — цикл по времени. Шаг Ньюмарка и энергия лежат в [`crate::tmp`];
 //! - [`report`] — строки шага, итог отрезка и прогиб в центральном узле.
 
-mod report;
 mod solver_bending;
-mod solver_vibrations;
+
+use crate::DistributedOperatorsAndCheckpoint::{report, solver_vibrations};
 
 pub use report::Segment;
 pub use solver_bending::{Solution, solve};

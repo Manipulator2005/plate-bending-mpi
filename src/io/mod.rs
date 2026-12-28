@@ -2,6 +2,7 @@
 //!
 //! `input` читает постановку и делает её безразмерной.
 //! `pmf` восстанавливает координатные линии и `r3_material` из файла сетки.
+//! `inmost` проверяет ту же геометрию через интерфейс INMOST.
 //! `output` пишет результат первого этапа в отдельный текстовый файл или в стандартный вывод.
 
 use std::path::Path;
@@ -10,6 +11,7 @@ mod input;
 mod output;
 mod pmf;
 
+pub use crate::ViscousFormAndNuma::inmost::{OrderedPlate, load_plate, plate_from_geometry, save_plate};
 pub use input::{load_input, parse_input, save_input};
 pub use output::{StageOneResult, format_stage_one, save_stage_one, write_stage_one};
 

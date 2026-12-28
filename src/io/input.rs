@@ -1,13 +1,13 @@
 //! Текст постановки и сетка `.pmf`, затем безразмерные `Data`.
 //!
 //! Текстовый файл перечисляет `x`, `y`, `D`, `nu`, `pillow`, `ks`, `load` и `q`.
-//! `grid <путь>` берёт линии и материал из этой сетки.
+//! `grid <путь>` берёт линии через INMOST, а материал — из атрибута сетки.
 //! Один файл `.pmf` не задаёт подушку и нагрузку: обе площадки покрывают пластину,
 //! `ks` равен 0 и `q` равен 0. Вязкость равна нулю. Масштабы берутся из этой
 //! постановки, и `Data` обезразмеривается до возврата.
 
 use super::{FileInput, Scales, format_row, is_pmf};
-use crate::data::Data;
+use crate::data::{Bending, Data, ProblemParameters};
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
 
@@ -124,38 +124,47 @@ impl TextProblem {
         let grid = Grid::new(&required(self.x, "x")?, &required(self.y, "y")?)?;
         Data::new(
             grid,
-            required(self.flexural, "D")?,
-            required(self.nu, "nu")?,
-            self.density.unwrap_or(1.0),
-            required(self.pillow, "pillow")?,
-            required(self.ks, "ks")?,
-            required(self.load, "load")?,
-            required(self.q, "q")?,
+            ProblemParameters {
+                bending: Bending {
+                    flexural: required(self.flexural, "D")?,
+                    nu: required(self.nu, "nu")?,
+                },
+                density: self.density.unwrap_or(1.0),
+                pillow: required(self.pillow, "pillow")?,
+                ks: required(self.ks, "ks")?,
+                load: required(self.load, "load")?,
+                q: required(self.q, "q")?,
+            },
             |_, _| 0.0,
         )
     }
 }
 
-/// Геометрия и материал берутся из сетки. В сетке нет подушки и нагрузки.
+/// Геометрия берётся из INMOST, материал — из атрибута сетки.
+/// В сетке нет подушки и нагрузки.
 fn problem_from_mesh(path: &Path) -> ProjectResult<FileInput> {
-    let mesh = super::pmf::load_tensor_mesh(path)?;
+    let mesh = read_mesh(path)?;
     let whole_plate = [0.0, mesh.grid.lx(), 0.0, mesh.grid.ly()];
     let data = Data::new(
         mesh.grid,
-        mesh.flexural,
-        mesh.nu,
-        mesh.density,
-        whole_plate,
-        0.0,
-        whole_plate,
-        0.0,
+        ProblemParameters {
+            bending: Bending {
+                flexural: mesh.flexural,
+                nu: mesh.nu,
+            },
+            density: mesh.density,
+            pillow: whole_plate,
+            ks: 0.0,
+            load: whole_plate,
+            q: 0.0,
+        },
         |_, _| 0.0,
     )?;
     scale_problem(data)
 }
 
 fn fill_from_mesh(problem: &mut TextProblem, path: &Path) -> ProjectResult<()> {
-    let mesh = super::pmf::load_tensor_mesh(path)?;
+    let mesh = read_mesh(path)?;
     problem.x = Some(use_mesh_lines(problem.x.take(), mesh.grid.x_lines(), "x")?);
     problem.y = Some(use_mesh_lines(problem.y.take(), mesh.grid.y_lines(), "y")?);
     problem.flexural = Some(use_mesh_value(problem.flexural.take(), mesh.flexural, "D")?);
@@ -166,6 +175,33 @@ fn fill_from_mesh(problem: &mut TextProblem, path: &Path) -> ProjectResult<()> {
         "density",
     )?);
     Ok(())
+}
+
+struct MeshPlate {
+    grid: Grid,
+    flexural: f64,
+    nu: f64,
+    density: f64,
+}
+
+/// Линии читает `load_plate`. Числа `D`, `nu` и `density` по-прежнему приходят
+/// из `r3_material`: интерфейс геометрии их не возвращает.
+fn read_mesh(path: &Path) -> ProjectResult<MeshPlate> {
+    let plate = super::load_plate(path)?;
+    let material = super::pmf::load_tensor_mesh(path)?;
+    if material.grid.x_lines() != plate.grid.x_lines()
+        || material.grid.y_lines() != plate.grid.y_lines()
+    {
+        return Err(ProjectError::InvalidArgs(
+            "геометрия INMOST не совпадает с материалом, прочитанным из файла сетки".into(),
+        ));
+    }
+    Ok(MeshPlate {
+        grid: plate.grid,
+        flexural: material.flexural,
+        nu: material.nu,
+        density: material.density,
+    })
 }
 
 /// Берётся значение из сетки. Значение, уже записанное в тексте, должно совпасть.

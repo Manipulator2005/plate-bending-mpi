@@ -58,11 +58,11 @@ where
 #[cfg(test)]
 mod tests {
     use super::parallel_accumulate;
-    use crate::ElementalFormsOfLoadAndSupport::bc::hinge_mask;
-    use crate::data::Data;
     use crate::BfsAndGeometry::bending::{bending_action, bending_diagonal};
+    use crate::ElementalFormsOfLoadAndSupport::bc::hinge_mask;
     use crate::ElementalFormsOfLoadAndSupport::load::assemble_load;
     use crate::ElementalFormsOfLoadAndSupport::support::{support_action, support_diagonal};
+    use crate::data::Data;
     use rayon::ThreadPoolBuilder;
 
     /// Наибольшее поэлементное относительное отличие двух векторов.
@@ -230,8 +230,9 @@ mod tests {
         let result = parallel_accumulate(&elements, 4, |i, _j, acc| {
             acc[i] += 1.0 + i as f64;
             Ok(())
-        }).unwrap();
-        let expected = vec![1.0, 2.0, 3.0, 4.0];
+        })
+        .unwrap();
+        let expected = [1.0, 2.0, 3.0, 4.0];
         for (a, b) in result.iter().zip(expected.iter()) {
             assert!((a - b).abs() < 1e-15);
         }

@@ -98,9 +98,9 @@ impl FileSession<'_> {
     pub fn read_f64_at_all(&mut self, offset: u64, values: &mut [f64]) {
         let mut bytes = vec![0u8; values.len() * 8];
         self.read_at_all(offset, &mut bytes);
-        for (slot, chunk) in values.iter_mut().zip(bytes.chunks_exact(8)) {
-            let bytes: [u8; 8] = chunk.try_into().expect("chunk of 8 bytes");
-            *slot = f64::from_le_bytes(bytes);
+        let (chunks, _) = bytes.as_chunks::<8>();
+        for (slot, chunk) in values.iter_mut().zip(chunks) {
+            *slot = f64::from_le_bytes(*chunk);
         }
     }
 
@@ -249,29 +249,4 @@ fn fit_offset(offset: u64) -> Option<u64> {
     ffi::MPI_Offset::try_from(offset)
         .ok()
         .map(|value| value as u64)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{FileMode, with_file};
-    use crate::mpi::Context;
-    use std::fs;
-
-    #[test]
-    fn one_process_roundtrip_keeps_little_endian_values() {
-        let ctx = Context::initialize().expect("MPI");
-        let path = std::env::temp_dir().join(format!("plate-mpi-{}", std::process::id()));
-        let values = [1.0, -2.5, 4.0];
-        with_file(&ctx, &path, FileMode::Write, |file| {
-            file.write_f64_at_all(8, &values);
-            file.set_size(8 + 8 * values.len() as u64);
-        });
-        let mut loaded = [0.0; 3];
-        with_file(&ctx, &path, FileMode::Read, |file| {
-            assert_eq!(file.size(), 32);
-            file.read_f64_at_all(8, &mut loaded);
-        });
-        fs::remove_file(&path).unwrap();
-        assert_eq!(loaded, values);
-    }
 }

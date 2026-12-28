@@ -10,6 +10,10 @@ mod file;
 mod layout;
 mod persistent;
 
+pub use crate::ViscousFormAndNuma::{
+    ActionTiming, Bending, Distribution, InverseDiagonal, LocalMultiply, LocalWorkspace,
+    NeighborDofs, RankCpus,
+};
 pub use context::{Context, Unavailable};
 pub use file::{FileMode, FileSession, with_file};
 pub use layout::component_offset;

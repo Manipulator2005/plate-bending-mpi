@@ -8,3 +8,4 @@
 
 pub mod bending;
 pub mod bfs;
+pub use crate::ViscousFormAndNuma::viscous;

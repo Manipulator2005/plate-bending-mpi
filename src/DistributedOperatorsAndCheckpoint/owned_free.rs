@@ -175,7 +175,7 @@ mod tests {
                 let mut back = vec![0.0; free.len()];
                 free.restrict_into(&owned, &mut back).unwrap();
                 assert_eq!(back, short);
-                assert_eq!(free.is_empty(), free.len() == 0);
+                assert_eq!(free.is_empty(), short.is_empty());
                 count += free.len();
                 let mut expected = Vec::new();
                 for j in 0..grid.y_lines().len() {
