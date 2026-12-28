@@ -8,12 +8,12 @@
 #SBATCH --output=%x-%j.log
 set -euo pipefail
 cd "${SLURM_SUBMIT_DIR:?}"
-mode=${1:?Запускайте bash nieve/bench_vibrations.sh}
+mode=${1:?Запускайте bash bench/bench_vibrations.sh}
 [[ $(rustc --version) == "${NIEVE_RUST:?}" ]] || { echo "Разные версии Rust на узлах" >&2; exit 1; }
-export CARGO_NET_OFFLINE=true CARGO_TARGET_DIR="$PWD/target/nieve"
+export CARGO_NET_OFFLINE=true CARGO_TARGET_DIR="$PWD/target/bench"
 export CARGO_BUILD_JOBS="${SLURM_CPUS_PER_TASK:?}"
-out="$PWD/nieve/results/${SLURM_JOB_ID:?}"
-mkdir -p nieve/results
+out="$PWD/bench/results/${SLURM_JOB_ID:?}"
+mkdir -p bench/results
 mkdir "$out"
 echo "Режим $mode, результаты $out"
 {
@@ -31,7 +31,7 @@ cp "$INPUT" "$out/input.txt"
 {
     echo "job=$SLURM_JOB_ID mode=$mode tasks=$SLURM_NTASKS cpus_per_task=$SLURM_CPUS_PER_TASK"
     git rev-parse HEAD
-    sha256sum Cargo.toml Cargo.lock "$out/input.txt" nieve/bench_vibrations.*
+    sha256sum Cargo.toml Cargo.lock "$out/input.txt" bench/bench_vibrations.*
     git ls-files -z src tests | xargs -0 sha256sum
 } > "$out/params.txt"
 if [[ $mode == full || $mode == test ]]; then
@@ -43,7 +43,7 @@ if [[ $mode == full || $mode == test ]]; then
 fi
 if [[ $mode != test ]]; then
     cargo build --release --locked --bin plate-vibration
-    rustc --edition=2024 -O nieve/bench_vibrations.rs -o "$CARGO_TARGET_DIR/bench_vibrations"
+    rustc --edition=2024 -O bench/bench_vibrations.rs -o "$CARGO_TARGET_DIR/bench_vibrations"
     "$CARGO_TARGET_DIR/bench_vibrations" "$mode" "$CARGO_TARGET_DIR/release/plate-vibration" "$out"
 fi
 touch "$out/SUCCESS"
