@@ -55,7 +55,7 @@ pub struct CheckpointState {
 /// - `data`: постановка. Её сумма пишется в заголовок.
 /// - `completed_steps`: число уже сделанных шагов.
 /// - `tau`: шаг по времени. Конечный и положительный, один на всех рангах.
-/// - `time`: время после этих шагов. Конечное и неотрицательное.
+/// - `time`: конечное неотрицательное время, равное `completed_steps * tau` с допуском `1e-8 * tau`.
 /// - `deflection`, `velocity`, `acceleration`: куски полосы этого ранга.
 ///
 /// # Description
@@ -111,9 +111,9 @@ pub fn write_checkpoint(
         .and_then(|dofs| local_field_checksum(grid.n_dofs(), &dofs, fields));
     let ready = match &local_sum {
         Err(error) => Err(invalid(error)),
-        Ok(_) if step_ok(tau, time) => Ok(()),
+        Ok(_) if step_ok(completed_steps, tau, time) => Ok(()),
         Ok(_) => Err(ProjectError::InvalidArgs(
-            "шаг должен быть положительным, а время неотрицательным".into(),
+            "шаг должен быть положительным, а время соответствовать числу выполненных шагов".into(),
         )),
     };
     agree_result(ctx, ready)?;
@@ -210,8 +210,13 @@ pub fn read_checkpoint(
     })
 }
 
-fn step_ok(tau: f64, time: f64) -> bool {
-    tau.is_finite() && tau > 0.0 && time.is_finite() && time >= 0.0
+fn step_ok(completed_steps: u64, tau: f64, time: f64) -> bool {
+    // Тот же допуск в долях шага, что и в step_count решателя.
+    tau.is_finite()
+        && tau > 0.0
+        && time.is_finite()
+        && time >= 0.0
+        && (completed_steps as f64 * tau - time).abs() <= 1e-8 * tau
 }
 
 /// Текст чужой ошибки становится сообщением `InvalidArgs`, как у остальных отказов записи.
@@ -346,7 +351,7 @@ fn accepted_header(
     let same = header.n_nodes == grid.n_nodes() as u64
         && size == checkpoint_len(header.n_nodes)
         && header.parameter_checksum == parameter_checksum(data)
-        && step_ok(header.tau, header.time);
+        && step_ok(header.completed_steps, header.tau, header.time);
     if same {
         Ok(header)
     } else {
@@ -434,10 +439,20 @@ fn read_rows(
 mod tests {
     use super::{
         CheckpointHeader, checkpoint_len, decode_header, encode_header, local_field_checksum,
-        owned_dofs, parameter_checksum, read_checkpoint, write_checkpoint,
+        owned_dofs, parameter_checksum, read_checkpoint, step_ok, write_checkpoint,
     };
     use crate::data::Data;
     use crate::mpi::{Context, FileMode, with_file};
+
+    #[test]
+    fn checkpoint_time_matches_completed_steps_with_roundoff() {
+        assert!(step_ok(0, 0.01, 0.0));
+        assert!(step_ok(3, 0.1, 0.3));
+        assert!(step_ok(73, 0.01, 0.73));
+        assert!(!step_ok(73, 0.01, 1.25));
+        assert!(!step_ok(74, 0.01, 0.73));
+        assert!(!step_ok(2, f64::MAX, f64::MAX));
+    }
 
     #[test]
     fn parameter_checksum_is_stable() {
@@ -503,6 +518,18 @@ mod tests {
         ));
 
         with_file(&ctx, &path, FileMode::Write, |file| {
+            let inconsistent = write_checkpoint(
+                &ctx,
+                file,
+                &data,
+                4,
+                0.01,
+                0.05,
+                &deflection,
+                &velocity,
+                &acceleration,
+            );
+            assert!(inconsistent.is_err());
             write_checkpoint(
                 &ctx,
                 file,
