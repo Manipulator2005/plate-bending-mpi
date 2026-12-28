@@ -105,6 +105,10 @@ impl<'a> StripExchange<'a> {
         })
     }
 
+    pub(crate) fn pool(&self) -> &'a ParallelContext {
+        self.pool
+    }
+
     /// Умножить оператор на кусок полосы `u` и записать результат в `v`.
     pub fn apply(
         &mut self,

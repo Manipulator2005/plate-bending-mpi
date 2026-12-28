@@ -177,10 +177,10 @@ pub fn jacobi(
     free: &OwnedFree,
     diagonal: &(dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]> + Sync),
 ) -> ProjectResult<Vec<f64>> {
-    let zeros = vec![0.0; free.owned_len()];
-    let mut owned = vec![0.0; free.owned_len()];
+    let pool = exchange.pool();
+    let (zeros, mut owned) = prepare_owned(free.owned_len(), pool);
     exchange.apply(diagonal, grid, ctx, &zeros, &mut owned)?;
-    let mut diag = vec![0.0; free.len()];
+    let mut diag = motion_field(free.len(), pool, None);
     let local = free.restrict_into(&owned, &mut diag).and_then(|()| {
         if !diag.iter().all(|value| value.is_finite() && *value > 0.0) {
             return Err(ProjectError::Numerical(
