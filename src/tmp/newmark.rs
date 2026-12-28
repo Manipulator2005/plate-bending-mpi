@@ -28,6 +28,7 @@ use crate::tmp::forms::{
     element_support_diagonal,
 };
 use crate::tmp::viscous::{Rectangle, element_viscous_action, viscous_matrix};
+use rayon::prelude::*;
 
 const OMEGA: f64 = 5.0;
 
@@ -174,6 +175,27 @@ pub(crate) fn damping() -> SystemFactors {
     }
 }
 
+/// Применить предобусловливатель Якоби к невязке на своём ранге.
+fn apply_jacobi(
+    residual: &[f64],
+    diag: &[f64],
+    z: &mut [f64],
+    pool: &ParallelContext,
+) -> ProjectResult<()> {
+    if residual.len() != diag.len() || residual.len() != z.len() {
+        return Err(ProjectError::DimensionMismatch(
+            "Длины невязки, диагонали Якоби и результата должны совпадать".into(),
+        ));
+    }
+    pool.install(|| {
+        z.par_iter_mut()
+            .zip(residual)
+            .zip(diag)
+            .for_each(|((z_i, &r_i), &a_ii)| *z_i = r_i / a_ii);
+    });
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn solve_linear(
     ctx: &Context,
@@ -188,12 +210,7 @@ pub(crate) fn solve_linear(
     workspace: &mut PcgWorkspace,
     pool: &ParallelContext,
 ) -> ProjectResult<PcgInfo> {
-    let prec = |residual: &[f64], z: &mut [f64]| {
-        for (z_i, (&r_i, &a_ii)) in z.iter_mut().zip(residual.iter().zip(diag)) {
-            *z_i = r_i / a_ii;
-        }
-        Ok(())
-    };
+    let prec = |residual: &[f64], z: &mut [f64]| apply_jacobi(residual, diag, z, pool);
     solve_owned(
         ctx,
         grid,
@@ -342,6 +359,31 @@ fn add(dst: &mut [f64; 16], src: [f64; 16], scale: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jacobi_matches_serial_for_empty_and_uneven_vectors() {
+        for threads in [1, 3, 8] {
+            let pool = ParallelContext::new(threads).unwrap();
+            for n in [0, 1, 5, 4097] {
+                let r: Vec<_> = (0..n).map(|i| i as f64 - 2.5).collect();
+                let diag: Vec<_> = (0..n).map(|i| (i % 7 + 1) as f64).collect();
+                let mut z = vec![f64::NAN; n];
+                apply_jacobi(&r, &diag, &mut z, &pool).unwrap();
+                for i in 0..n {
+                    assert_eq!(z[i], r[i] / diag[i]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn jacobi_rejects_mismatched_lengths_before_writing() {
+        let pool = ParallelContext::new(2).unwrap();
+        let mut z = [7.0, 8.0];
+        assert!(apply_jacobi(&[1.0, 2.0], &[3.0], &mut z, &pool).is_err());
+        assert!(apply_jacobi(&[1.0], &[3.0], &mut z, &pool).is_err());
+        assert_eq!(z, [7.0, 8.0]);
+    }
 
     /// Один осциллятор `m a + c v + k d = f`: шаг сохраняет баланс энергии.
     #[test]
