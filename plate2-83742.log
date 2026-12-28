@@ -1,0 +1,11 @@
+Режим restart, результаты /home/i.alexandrov/plate-bending/bench/results/83742
+"mpirun" "-n" "1" "--map-by" "slot:PE=2" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "2" "--time" "2" "--tau" "0.01" "--output" "reference.txt" "--checkpoint" "reference.bin"
+[nieve02:1181787] Rank 0 bound to package[0][core:0-1]
+"mpirun" "-n" "2" "--map-by" "slot:PE=2" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "2" "--time" "2" "--tau" "0.01" "--output" "first.txt" "--checkpoint" "first.bin" "--steps" "73"
+[nieve02:1181796] Rank 0 bound to package[0][core:0-1]
+[nieve02:1181796] Rank 1 bound to package[0][core:2-3]
+"mpirun" "-n" "3" "--map-by" "slot:PE=2" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "2" "--time" "2" "--tau" "0.01" "--output" "resumed.txt" "--checkpoint" "resumed.bin" "--resume"
+[nieve02:1181841] Rank 0 bound to package[0][core:0-1]
+[nieve02:1181841] Rank 1 bound to package[0][core:2-3]
+[nieve02:1181841] Rank 2 bound to package[0][core:4-5]
+Готово /home/i.alexandrov/plate-bending/bench/results/83742
