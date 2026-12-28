@@ -1,0 +1,146 @@
+Режим full, результаты /home/i.alexandrov/plate-bending/bench/results/83732
+test vibrations_and_restart ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 67.87s
+
+"mpirun" "-n" "1" "--map-by" "slot:PE=1" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "1" "--time" "2" "--tau" "0.01" "--output" "warmup.txt" "--checkpoint" "warmup.bin" "--steps" "2"
+[nieve01:1217469] Rank 0 bound to package[0][core:0]
+"mpirun" "-n" "1" "--map-by" "slot:PE=1" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "1" "--time" "2" "--tau" "0.01" "--output" "p1_t1.txt" "--checkpoint" "p1_t1.bin"
+[nieve01:1217478] Rank 0 bound to package[0][core:0]
+"mpirun" "-n" "1" "--map-by" "slot:PE=1" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "1" "--time" "2" "--tau" "0.01" "--output" "p1_t1.txt" "--checkpoint" "p1_t1.bin"
+[nieve01:1217489] Rank 0 bound to package[0][core:0]
+"mpirun" "-n" "1" "--map-by" "slot:PE=1" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "1" "--time" "2" "--tau" "0.01" "--output" "p1_t1.txt" "--checkpoint" "p1_t1.bin"
+[nieve01:1217539] Rank 0 bound to package[0][core:0]
+"mpirun" "-n" "1" "--map-by" "slot:PE=2" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "2" "--time" "2" "--tau" "0.01" "--output" "warmup.txt" "--checkpoint" "warmup.bin" "--steps" "2"
+[nieve01:1217558] Rank 0 bound to package[0][core:0-1]
+"mpirun" "-n" "1" "--map-by" "slot:PE=2" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "2" "--time" "2" "--tau" "0.01" "--output" "p1_t2.txt" "--checkpoint" "p1_t2.bin"
+[nieve01:1217567] Rank 0 bound to package[0][core:0-1]
+"mpirun" "-n" "1" "--map-by" "slot:PE=2" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "2" "--time" "2" "--tau" "0.01" "--output" "p1_t2.txt" "--checkpoint" "p1_t2.bin"
+[nieve01:1217579] Rank 0 bound to package[0][core:0-1]
+"mpirun" "-n" "1" "--map-by" "slot:PE=2" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "2" "--time" "2" "--tau" "0.01" "--output" "p1_t2.txt" "--checkpoint" "p1_t2.bin"
+[nieve01:1217588] Rank 0 bound to package[0][core:0-1]
+"mpirun" "-n" "1" "--map-by" "slot:PE=4" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "4" "--time" "2" "--tau" "0.01" "--output" "warmup.txt" "--checkpoint" "warmup.bin" "--steps" "2"
+[nieve01:1217601] Rank 0 bound to package[0][core:0-3]
+"mpirun" "-n" "1" "--map-by" "slot:PE=4" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "4" "--time" "2" "--tau" "0.01" "--output" "p1_t4.txt" "--checkpoint" "p1_t4.bin"
+[nieve01:1217612] Rank 0 bound to package[0][core:0-3]
+"mpirun" "-n" "1" "--map-by" "slot:PE=4" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "4" "--time" "2" "--tau" "0.01" "--output" "p1_t4.txt" "--checkpoint" "p1_t4.bin"
+[nieve01:1217623] Rank 0 bound to package[0][core:0-3]
+"mpirun" "-n" "1" "--map-by" "slot:PE=4" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "4" "--time" "2" "--tau" "0.01" "--output" "p1_t4.txt" "--checkpoint" "p1_t4.bin"
+[nieve01:1217634] Rank 0 bound to package[0][core:0-3]
+"mpirun" "-n" "2" "--map-by" "slot:PE=1" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "1" "--time" "2" "--tau" "0.01" "--output" "warmup.txt" "--checkpoint" "warmup.bin" "--steps" "2"
+[nieve01:1217647] Rank 0 bound to package[0][core:0]
+[nieve01:1217647] Rank 1 bound to package[0][core:1]
+"mpirun" "-n" "2" "--map-by" "slot:PE=1" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "1" "--time" "2" "--tau" "0.01" "--output" "p2_t1.txt" "--checkpoint" "p2_t1.bin"
+[nieve01:1217659] Rank 0 bound to package[0][core:0]
+[nieve01:1217659] Rank 1 bound to package[0][core:1]
+"mpirun" "-n" "2" "--map-by" "slot:PE=1" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "1" "--time" "2" "--tau" "0.01" "--output" "p2_t1.txt" "--checkpoint" "p2_t1.bin"
+[nieve01:1217704] Rank 0 bound to package[0][core:0]
+[nieve01:1217704] Rank 1 bound to package[0][core:1]
+"mpirun" "-n" "2" "--map-by" "slot:PE=1" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "1" "--time" "2" "--tau" "0.01" "--output" "p2_t1.txt" "--checkpoint" "p2_t1.bin"
+[nieve01:1217718] Rank 0 bound to package[0][core:0]
+[nieve01:1217718] Rank 1 bound to package[0][core:1]
+"mpirun" "-n" "2" "--map-by" "slot:PE=2" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "2" "--time" "2" "--tau" "0.01" "--output" "warmup.txt" "--checkpoint" "warmup.bin" "--steps" "2"
+[nieve01:1217731] Rank 0 bound to package[0][core:0-1]
+[nieve01:1217731] Rank 1 bound to package[0][core:2-3]
+"mpirun" "-n" "2" "--map-by" "slot:PE=2" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "2" "--time" "2" "--tau" "0.01" "--output" "p2_t2.txt" "--checkpoint" "p2_t2.bin"
+[nieve01:1217745] Rank 0 bound to package[0][core:0-1]
+[nieve01:1217745] Rank 1 bound to package[0][core:2-3]
+"mpirun" "-n" "2" "--map-by" "slot:PE=2" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "2" "--time" "2" "--tau" "0.01" "--output" "p2_t2.txt" "--checkpoint" "p2_t2.bin"
+[nieve01:1217771] Rank 0 bound to package[0][core:0-1]
+[nieve01:1217771] Rank 1 bound to package[0][core:2-3]
+"mpirun" "-n" "2" "--map-by" "slot:PE=2" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "2" "--time" "2" "--tau" "0.01" "--output" "p2_t2.txt" "--checkpoint" "p2_t2.bin"
+[nieve01:1217787] Rank 0 bound to package[0][core:0-1]
+[nieve01:1217787] Rank 1 bound to package[0][core:2-3]
+"mpirun" "-n" "2" "--map-by" "slot:PE=4" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "4" "--time" "2" "--tau" "0.01" "--output" "warmup.txt" "--checkpoint" "warmup.bin" "--steps" "2"
+[nieve01:1217802] Rank 0 bound to package[0][core:0-3]
+[nieve01:1217802] Rank 1 bound to package[0][core:4-7]
+"mpirun" "-n" "2" "--map-by" "slot:PE=4" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "4" "--time" "2" "--tau" "0.01" "--output" "p2_t4.txt" "--checkpoint" "p2_t4.bin"
+[nieve01:1217820] Rank 0 bound to package[0][core:0-3]
+[nieve01:1217820] Rank 1 bound to package[0][core:4-7]
+"mpirun" "-n" "2" "--map-by" "slot:PE=4" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "4" "--time" "2" "--tau" "0.01" "--output" "p2_t4.txt" "--checkpoint" "p2_t4.bin"
+[nieve01:1217856] Rank 0 bound to package[0][core:0-3]
+[nieve01:1217856] Rank 1 bound to package[0][core:4-7]
+"mpirun" "-n" "2" "--map-by" "slot:PE=4" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "4" "--time" "2" "--tau" "0.01" "--output" "p2_t4.txt" "--checkpoint" "p2_t4.bin"
+[nieve01:1217888] Rank 0 bound to package[0][core:0-3]
+[nieve01:1217888] Rank 1 bound to package[0][core:4-7]
+"mpirun" "-n" "4" "--map-by" "slot:PE=1" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "1" "--time" "2" "--tau" "0.01" "--output" "warmup.txt" "--checkpoint" "warmup.bin" "--steps" "2"
+[nieve01:1217907] Rank 0 bound to package[0][core:0]
+[nieve01:1217907] Rank 1 bound to package[0][core:1]
+[nieve01:1217907] Rank 2 bound to package[0][core:2]
+[nieve01:1217907] Rank 3 bound to package[0][core:3]
+"mpirun" "-n" "4" "--map-by" "slot:PE=1" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "1" "--time" "2" "--tau" "0.01" "--output" "p4_t1.txt" "--checkpoint" "p4_t1.bin"
+[nieve01:1217927] Rank 0 bound to package[0][core:0]
+[nieve01:1217927] Rank 1 bound to package[0][core:1]
+[nieve01:1217927] Rank 2 bound to package[0][core:2]
+[nieve01:1217927] Rank 3 bound to package[0][core:3]
+"mpirun" "-n" "4" "--map-by" "slot:PE=1" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "1" "--time" "2" "--tau" "0.01" "--output" "p4_t1.txt" "--checkpoint" "p4_t1.bin"
+[nieve01:1217958] Rank 0 bound to package[0][core:0]
+[nieve01:1217958] Rank 1 bound to package[0][core:1]
+[nieve01:1217958] Rank 2 bound to package[0][core:2]
+[nieve01:1217958] Rank 3 bound to package[0][core:3]
+"mpirun" "-n" "4" "--map-by" "slot:PE=1" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "1" "--time" "2" "--tau" "0.01" "--output" "p4_t1.txt" "--checkpoint" "p4_t1.bin"
+[nieve01:1217978] Rank 0 bound to package[0][core:0]
+[nieve01:1217978] Rank 1 bound to package[0][core:1]
+[nieve01:1217978] Rank 2 bound to package[0][core:2]
+[nieve01:1217978] Rank 3 bound to package[0][core:3]
+"mpirun" "-n" "4" "--map-by" "slot:PE=2" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "2" "--time" "2" "--tau" "0.01" "--output" "warmup.txt" "--checkpoint" "warmup.bin" "--steps" "2"
+[nieve01:1217998] Rank 0 bound to package[0][core:0-1]
+[nieve01:1217998] Rank 1 bound to package[0][core:2-3]
+[nieve01:1217998] Rank 2 bound to package[0][core:4-5]
+[nieve01:1217998] Rank 3 bound to package[0][core:6-7]
+"mpirun" "-n" "4" "--map-by" "slot:PE=2" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "2" "--time" "2" "--tau" "0.01" "--output" "p4_t2.txt" "--checkpoint" "p4_t2.bin"
+[nieve01:1218022] Rank 0 bound to package[0][core:0-1]
+[nieve01:1218022] Rank 1 bound to package[0][core:2-3]
+[nieve01:1218022] Rank 2 bound to package[0][core:4-5]
+[nieve01:1218022] Rank 3 bound to package[0][core:6-7]
+"mpirun" "-n" "4" "--map-by" "slot:PE=2" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "2" "--time" "2" "--tau" "0.01" "--output" "p4_t2.txt" "--checkpoint" "p4_t2.bin"
+[nieve01:1218048] Rank 0 bound to package[0][core:0-1]
+[nieve01:1218048] Rank 1 bound to package[0][core:2-3]
+[nieve01:1218048] Rank 2 bound to package[0][core:4-5]
+[nieve01:1218048] Rank 3 bound to package[0][core:6-7]
+"mpirun" "-n" "4" "--map-by" "slot:PE=2" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "2" "--time" "2" "--tau" "0.01" "--output" "p4_t2.txt" "--checkpoint" "p4_t2.bin"
+[nieve01:1218073] Rank 0 bound to package[0][core:0-1]
+[nieve01:1218073] Rank 1 bound to package[0][core:2-3]
+[nieve01:1218073] Rank 2 bound to package[0][core:4-5]
+[nieve01:1218073] Rank 3 bound to package[0][core:6-7]
+"mpirun" "-n" "4" "--map-by" "slot:PE=4" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "4" "--time" "2" "--tau" "0.01" "--output" "warmup.txt" "--checkpoint" "warmup.bin" "--steps" "2"
+[nieve01:1218097] Rank 0 bound to package[0][core:0-3]
+[nieve01:1218097] Rank 1 bound to package[0][core:4-7]
+[nieve01:1218097] Rank 2 bound to package[0][core:8-11]
+[nieve01:1218097] Rank 3 bound to package[0][core:12-15]
+"mpirun" "-n" "4" "--map-by" "slot:PE=4" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "4" "--time" "2" "--tau" "0.01" "--output" "p4_t4.txt" "--checkpoint" "p4_t4.bin"
+[nieve01:1218129] Rank 0 bound to package[0][core:0-3]
+[nieve01:1218129] Rank 1 bound to package[0][core:4-7]
+[nieve01:1218129] Rank 2 bound to package[0][core:8-11]
+[nieve01:1218129] Rank 3 bound to package[0][core:12-15]
+"mpirun" "-n" "4" "--map-by" "slot:PE=4" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "4" "--time" "2" "--tau" "0.01" "--output" "p4_t4.txt" "--checkpoint" "p4_t4.bin"
+[nieve01:1218162] Rank 0 bound to package[0][core:0-3]
+[nieve01:1218162] Rank 1 bound to package[0][core:4-7]
+[nieve01:1218162] Rank 2 bound to package[0][core:8-11]
+[nieve01:1218162] Rank 3 bound to package[0][core:12-15]
+"mpirun" "-n" "4" "--map-by" "slot:PE=4" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "4" "--time" "2" "--tau" "0.01" "--output" "p4_t4.txt" "--checkpoint" "p4_t4.bin"
+[nieve01:1218195] Rank 0 bound to package[0][core:0-3]
+[nieve01:1218195] Rank 1 bound to package[0][core:4-7]
+[nieve01:1218195] Rank 2 bound to package[0][core:8-11]
+[nieve01:1218195] Rank 3 bound to package[0][core:12-15]
+"mpirun" "-n" "4" "--map-by" "slot:PE=8" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "8" "--time" "2" "--tau" "0.01" "--output" "warmup.txt" "--checkpoint" "warmup.bin" "--steps" "2"
+[nieve01:1218229] Rank 0 bound to package[0][core:0-7]
+[nieve01:1218229] Rank 1 bound to package[0][core:8-15]
+[nieve01:1218229] Rank 2 bound to package[1][core:16-23]
+[nieve01:1218229] Rank 3 bound to package[1][core:24-31]
+"mpirun" "-n" "4" "--map-by" "slot:PE=8" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "8" "--time" "2" "--tau" "0.01" "--output" "p4_t8.txt" "--checkpoint" "p4_t8.bin"
+[nieve01:1218277] Rank 0 bound to package[0][core:0-7]
+[nieve01:1218277] Rank 1 bound to package[0][core:8-15]
+[nieve01:1218277] Rank 2 bound to package[1][core:16-23]
+[nieve01:1218277] Rank 3 bound to package[1][core:24-31]
+"mpirun" "-n" "4" "--map-by" "slot:PE=8" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "8" "--time" "2" "--tau" "0.01" "--output" "p4_t8.txt" "--checkpoint" "p4_t8.bin"
+[nieve01:1218330] Rank 0 bound to package[0][core:0-7]
+[nieve01:1218330] Rank 1 bound to package[0][core:8-15]
+[nieve01:1218330] Rank 2 bound to package[1][core:16-23]
+[nieve01:1218330] Rank 3 bound to package[1][core:24-31]
+"mpirun" "-n" "4" "--map-by" "slot:PE=8" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "8" "--time" "2" "--tau" "0.01" "--output" "p4_t8.txt" "--checkpoint" "p4_t8.bin"
+[nieve01:1218379] Rank 0 bound to package[0][core:0-7]
+[nieve01:1218379] Rank 1 bound to package[0][core:8-15]
+[nieve01:1218379] Rank 2 bound to package[1][core:16-23]
+[nieve01:1218379] Rank 3 bound to package[1][core:24-31]
+Готово /home/i.alexandrov/plate-bending/bench/results/83732
