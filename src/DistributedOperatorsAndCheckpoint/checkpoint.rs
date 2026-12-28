@@ -4,12 +4,14 @@
 //! [`component_offset`](crate::mpi::component_offset). Числа `f64`
 //! записываются в порядке little-endian. Свой кусок строки узлов пишется
 //! одним коллективным вызовом: эти узлы идут в файле подряд.
+//! В версии 2 суммы хешей записаны как u64 little-endian по модулю 2^64.
+//! В версии 1 те же суммы хранились как f64.
 //! Процесс без узлов участвует пустым срезом.
 
 use std::ops::Range;
 
 use mpi::collective::SystemOperation;
-use mpi::traits::CommunicatorCollectives;
+use mpi::traits::{CommunicatorCollectives, Equivalence};
 
 use crate::data::Data;
 use crate::errors::{ProjectError, ProjectResult};
@@ -23,7 +25,7 @@ use super::distributed_operator::owned_node_columns;
 /// Длина заголовка в байтах. Поля начинаются сразу после неё.
 pub const HEADER_LEN: u64 = 64;
 const MAGIC: u32 = 0x314B_3250;
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 /// Заголовок контрольной точки. Ранг процесса в него не входит.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -32,8 +34,8 @@ pub struct CheckpointHeader {
     pub completed_steps: u64,
     pub tau: f64,
     pub time: f64,
-    pub parameter_checksum: f64,
-    pub field_checksum: f64,
+    pub parameter_checksum: u64,
+    pub field_checksum: u64,
 }
 
 /// Три поля своего ранга в порядке локального куска полосы.
@@ -117,7 +119,7 @@ pub fn write_checkpoint(
         )),
     };
     agree_result(ctx, ready)?;
-    let field_checksum = ctx.allreduce_sum(local_sum.expect("поля приняты всеми рангами"));
+    let field_checksum = sum_checksum(ctx, local_sum.expect("поля приняты всеми рангами"));
     let parameter_checksum = parameter_checksum(data);
     same_scalar(ctx, parameter_checksum, "постановка")?;
     same_scalar(ctx, tau, "шаг")?;
@@ -194,9 +196,7 @@ pub fn read_checkpoint(
         &owned,
         [&deflection, &velocity, &acceleration],
     );
-    // Ранг с ошибкой всё равно входит в сумму, иначе остальные зависнут на ней.
-    let global = ctx.allreduce_sum(local.as_ref().copied().unwrap_or(0.0));
-    agree_result(ctx, local.map(|_| ()))?;
+    let global = sum_checksum(ctx, agree_result(ctx, local)?);
     if global != header.field_checksum {
         return Err(ProjectError::InvalidArgs(
             "контрольная сумма полей не совпала".into(),
@@ -235,16 +235,29 @@ fn first_failure<T, U>(left: &ProjectResult<T>, right: &ProjectResult<U>) -> Pro
     }
 }
 
+/// MPI_SUM над u64 сохраняет целочисленную сумму при смене разбиения.
+fn sum_checksum(ctx: &Context, local: u64) -> u64 {
+    ctx.assert_thread();
+    let mut total = 0u64;
+    ctx.world
+        .all_reduce_into(&local, &mut total, SystemOperation::sum());
+    total
+}
+
 /// Одно и то же число на всех рангах: наименьшее равно наибольшему.
-fn same_scalar(ctx: &Context, value: f64, name: &str) -> ProjectResult<()> {
-    let (mut lowest, mut highest) = (0.0, 0.0);
+fn same_scalar<T: Equivalence + Copy + PartialEq>(
+    ctx: &Context,
+    value: T,
+    name: &str,
+) -> ProjectResult<()> {
+    let (mut lowest, mut highest) = (value, value);
     ctx.world
         .all_reduce_into(&value, &mut lowest, SystemOperation::min());
     ctx.world
         .all_reduce_into(&value, &mut highest, SystemOperation::max());
     agree_result(
         ctx,
-        if lowest == highest && value.is_finite() {
+        if lowest == highest {
             Ok(())
         } else {
             Err(ProjectError::InvalidArgs(format!(
@@ -255,11 +268,11 @@ fn same_scalar(ctx: &Context, value: f64, name: &str) -> ProjectResult<()> {
 }
 
 /// Контрольная сумма постановки. Один и тот же вход даёт одно число на всех рангах.
-fn parameter_checksum(data: &Data) -> f64 {
-    let mut total = 0.0;
+fn parameter_checksum(data: &Data) -> u64 {
+    let mut total = 0u64;
     let mut index = 0u64;
     let mut push = |bytes: &[u8]| {
-        total += f64::from(mix(index, bytes));
+        total = total.wrapping_add(u64::from(mix(index, bytes)));
         index += 1;
     };
     let grid = data.grid();
@@ -291,13 +304,13 @@ fn parameter_checksum(data: &Data) -> f64 {
 }
 
 /// Сумма хешей своих компонент трёх полей. Полная сумма собирается по процессам.
-fn local_field_checksum(n_dofs: usize, owned: &[usize], fields: [&[f64]; 3]) -> ProjectResult<f64> {
+fn local_field_checksum(n_dofs: usize, owned: &[usize], fields: [&[f64]; 3]) -> ProjectResult<u64> {
     if fields.iter().any(|field| field.len() != owned.len()) {
         return Err(ProjectError::DimensionMismatch(
             "поля контрольной точки не совпадают с числом своих неизвестных".into(),
         ));
     }
-    let mut total = 0.0;
+    let mut total = 0u64;
     for (field, values) in fields.iter().enumerate() {
         for (&global, value) in owned.iter().zip(*values) {
             if global >= n_dofs || !value.is_finite() {
@@ -307,7 +320,7 @@ fn local_field_checksum(n_dofs: usize, owned: &[usize], fields: [&[f64]; 3]) -> 
             }
             // Старшие биты — номер поля, чтобы одна и та же компонента d, v и a не совпала.
             let index = (field as u64) << 32 | global as u64;
-            total += f64::from(mix(index, &value.to_le_bytes()));
+            total = total.wrapping_add(u64::from(mix(index, &value.to_le_bytes())));
         }
     }
     Ok(total)
@@ -380,18 +393,32 @@ fn decode_header(bytes: &[u8; HEADER_LEN as usize]) -> ProjectResult<CheckpointH
     let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().expect("4 байта"));
     let wide = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().expect("8 байт"));
     let real = |at: usize| f64::from_le_bytes(bytes[at..at + 8].try_into().expect("8 байт"));
-    if word(0) != MAGIC || word(4) != VERSION {
+    let version = word(4);
+    if word(0) != MAGIC || !matches!(version, 1 | VERSION) {
         return Err(ProjectError::InvalidArgs(
             "неизвестная версия контрольной точки".into(),
         ));
     }
+    let checksum = |at| {
+        if version == VERSION {
+            return Ok(wide(at));
+        }
+        // Старая сумма неотрицательна и целая. Выше 2^53 она могла округлиться.
+        let value = real(at);
+        if !(0.0..=(1u64 << 53) as f64).contains(&value) || value.fract() != 0.0 {
+            return Err(ProjectError::InvalidArgs(
+                "некорректная или неточная контрольная сумма версии 1".into(),
+            ));
+        }
+        Ok(value as u64)
+    };
     Ok(CheckpointHeader {
         n_nodes: wide(8),
         completed_steps: wide(16),
         tau: real(24),
         time: real(32),
-        parameter_checksum: real(40),
-        field_checksum: real(48),
+        parameter_checksum: checksum(40)?,
+        field_checksum: checksum(48)?,
     })
 }
 
@@ -467,12 +494,14 @@ mod tests {
             completed_steps: 3,
             tau: 0.01,
             time: 0.03,
-            parameter_checksum: 1.5,
-            field_checksum: 2.5,
+            parameter_checksum: (1u64 << 53) + 1,
+            field_checksum: u64::MAX,
         };
         let bytes = encode_header(&header);
         assert_eq!(bytes.len() as u64, 64);
         assert_eq!(checkpoint_len(9), 64 + 8 * 4 * 9 * 3);
+        assert_eq!(&bytes[40..48], &header.parameter_checksum.to_le_bytes());
+        assert_eq!(&bytes[48..56], &header.field_checksum.to_le_bytes());
         assert_eq!(decode_header(&bytes).unwrap(), header);
         assert!(decode_header(&[0u8; 64]).is_err());
     }
@@ -503,6 +532,11 @@ mod tests {
     #[test]
     fn roundtrip_restores_fields_and_rejects_a_short_file() {
         let ctx = Context::initialize().expect("MPI");
+        let large = (1u64 << 53) + 1;
+        assert_eq!(
+            super::sum_checksum(&ctx, large),
+            large.wrapping_mul(ctx.size() as u64)
+        );
         if ctx.size() != 1 {
             return;
         }
