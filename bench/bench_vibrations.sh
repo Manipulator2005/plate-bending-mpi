@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Головной узел Nieve. Подготовка кэша Cargo и отправка одного задания.
+# Головной узел Nieve. Сборка бинарников и отправка одного задания.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mode=${1:-smoke}
@@ -26,10 +26,19 @@ done
 export INPUT="${INPUT:-bench/plate.txt}"
 [[ -r "$INPUT" ]] || { echo "Не найден файл $INPUT" >&2; exit 1; }
 NIEVE_RUST=$(rustc --version)
-export NIEVE_RUST
+NIEVE_COMMIT=$(git rev-parse HEAD)
+export NIEVE_RUST NIEVE_COMMIT
 echo "$NIEVE_RUST"
 mpirun --version
-cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
+export CARGO_TARGET_DIR="$PWD/target/bench"
+if [[ $mode == full || $mode == test ]]; then
+    cargo test --release --locked --no-run \
+        --test mpi_vibrations --test mpi_errors --test mpi_operator
+fi
+if [[ $mode != test ]]; then
+    cargo build --release --locked --bin plate-vibration
+    rustc --edition=2024 -O bench/bench_vibrations.rs -o "$CARGO_TARGET_DIR/bench_vibrations"
+fi
 job=$(sbatch --parsable --export=ALL --partition="${PARTITION:-c32m384}" \
     --ntasks="$ranks" --cpus-per-task="$threads" bench/bench_vibrations.sbatch "$mode")
 job=${job%%;*}
@@ -38,3 +47,4 @@ echo "squeue -j $job"
 echo "tail -40 plate2-$job.log"
 echo "sacct -j $job --format=JobID,State,Elapsed,ExitCode"
 echo "ls bench/results/$job/"
+

@@ -1,0 +1,12 @@
+Режим smoke, результаты /home/i.alexandrov/plate-bending/bench/results/83731
+"mpirun" "-n" "1" "--map-by" "slot:PE=1" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "1" "--time" "2" "--tau" "0.01" "--output" "warmup.txt" "--checkpoint" "warmup.bin" "--steps" "2"
+[nieve01:1216444] Rank 0 bound to package[0][core:0]
+"mpirun" "-n" "1" "--map-by" "slot:PE=1" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "1" "--time" "2" "--tau" "0.01" "--output" "p1_t1.txt" "--checkpoint" "p1_t1.bin"
+[nieve01:1216453] Rank 0 bound to package[0][core:0]
+"mpirun" "-n" "2" "--map-by" "slot:PE=2" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "2" "--time" "2" "--tau" "0.01" "--output" "warmup.txt" "--checkpoint" "warmup.bin" "--steps" "2"
+[nieve01:1216462] Rank 0 bound to package[0][core:0-1]
+[nieve01:1216462] Rank 1 bound to package[0][core:2-3]
+"mpirun" "-n" "2" "--map-by" "slot:PE=2" "--bind-to" "core" "--report-bindings" "/home/i.alexandrov/plate-bending/target/bench/release/plate-vibration" "--input" "input.txt" "--threads" "2" "--time" "2" "--tau" "0.01" "--output" "p2_t2.txt" "--checkpoint" "p2_t2.bin"
+[nieve01:1216476] Rank 0 bound to package[0][core:0-1]
+[nieve01:1216476] Rank 1 bound to package[0][core:2-3]
+Готово /home/i.alexandrov/plate-bending/bench/results/83731

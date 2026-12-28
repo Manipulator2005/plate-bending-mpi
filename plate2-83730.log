@@ -1,0 +1,38 @@
+Режим smoke, результаты /home/i.alexandrov/plate-bending/bench/results/83730
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+error: linking with `cc` failed: exit status: 1
+  |
+  = note:  "cc" "-m64" "/home/i.alexandrov/plate-bending/target/bench/release/build/proc-macro2-ec1fa8d2755b1122/rustcz8MutJ/symbols.o" "<2 object files omitted>" "-Wl,--as-needed" "-Wl,-Bstatic" "<sysroot>/lib/rustlib/x86_64-unknown-linux-gnu/lib/{libstd-*,libpanic_unwind-*,libobject-*,libmemchr-*,libaddr2line-*,libgimli-*,libcfg_if-*,librustc_demangle-*,libstd_detect-*,libhashbrown-*,librustc_std_workspace_alloc-*,libminiz_oxide-*,libadler2-*,libunwind-*,liblibc-*,librustc_std_workspace_core-*,liballoc-*,libcore-*,libcompiler_builtins-*}.rlib" "-Wl,-Bdynamic" "-lgcc_s" "-lutil" "-lrt" "-lpthread" "-lm" "-ldl" "-lc" "-L" "/home/i.alexandrov/plate-bending/target/bench/release/build/proc-macro2-ec1fa8d2755b1122/rustcz8MutJ/raw-dylibs" "-B<sysroot>/lib/rustlib/x86_64-unknown-linux-gnu/bin/gcc-ld" "-fuse-ld=lld" "-Wl,--eh-frame-hdr" "-Wl,-z,noexecstack" "-L" "<sysroot>/lib/rustlib/x86_64-unknown-linux-gnu/lib" "-o" "/home/i.alexandrov/plate-bending/target/bench/release/build/proc-macro2-ec1fa8d2755b1122/build_script_build-ec1fa8d2755b1122" "-Wl,--gc-sections" "-pie" "-Wl,-z,relro,-z,now" "-Wl,--strip-debug" "-nodefaultlibs"
+  = note: some arguments are omitted. use `--verbose` to show all linker arguments
+  = note: rust-lld: error: cannot open Scrt1.o: No such file or directory
+          rust-lld: error: cannot open crti.o: No such file or directory
+          rust-lld: error: unable to find library -lutil
+          rust-lld: error: unable to find library -lrt
+          rust-lld: error: unable to find library -lpthread
+          rust-lld: error: unable to find library -lm
+          rust-lld: error: unable to find library -ldl
+          rust-lld: error: unable to find library -lc
+          rust-lld: error: cannot open crtn.o: No such file or directory
+          collect2: error: ld returned 1 exit status
+          
+
+error: linking with `cc` failed: exit status: 1
+  |
+  = note:  "cc" "-m64" "/home/i.alexandrov/plate-bending/target/bench/release/build/quote-2165c0071fef8d8b/rustc5X64AV/symbols.o" "<2 object files omitted>" "-Wl,--as-needed" "-Wl,-Bstatic" "<sysroot>/lib/rustlib/x86_64-unknown-linux-gnu/lib/{libstd-*,libpanic_unwind-*,libobject-*,libmemchr-*,libaddr2line-*,libgimli-*,libcfg_if-*,librustc_demangle-*,libstd_detect-*,libhashbrown-*,librustc_std_workspace_alloc-*,libminiz_oxide-*,libadler2-*,libunwind-*,liblibc-*,librustc_std_workspace_core-*,liballoc-*,libcore-*,libcompiler_builtins-*}.rlib" "-Wl,-Bdynamic" "-lgcc_s" "-lutil" "-lrt" "-lpthread" "-lm" "-ldl" "-lc" "-L" "/home/i.alexandrov/plate-bending/target/bench/release/build/quote-2165c0071fef8d8b/rustc5X64AV/raw-dylibs" "-B<sysroot>/lib/rustlib/x86_64-unknown-linux-gnu/bin/gcc-ld" "-fuse-ld=lld" "-Wl,--eh-frame-hdr" "-Wl,-z,noexecstack" "-L" "<sysroot>/lib/rustlib/x86_64-unknown-linux-gnu/lib" "-o" "/home/i.alexandrov/plate-bending/target/bench/release/build/quote-2165c0071fef8d8b/build_script_build-2165c0071fef8d8b" "-Wl,--gc-sections" "-pie" "-Wl,-z,relro,-z,now" "-Wl,--strip-debug" "-nodefaultlibs"
+  = note: some arguments are omitted. use `--verbose` to show all linker arguments
+  = note: rust-lld: error: cannot open Scrt1.o: No such file or directory
+          rust-lld: error: cannot open crti.o: No such file or directory
+          rust-lld: error: unable to find library -lutil
+          rust-lld: error: unable to find library -lrt
+          rust-lld: error: unable to find library -lpthread
+          rust-lld: error: unable to find library -lm
+          rust-lld: error: unable to find library -ldl
+          rust-lld: error: unable to find library -lc
+          rust-lld: error: cannot open crtn.o: No such file or directory
+          collect2: error: ld returned 1 exit status
+          
+
+error: could not compile `quote` (build script) due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+error: could not compile `proc-macro2` (build script) due to 1 previous error
