@@ -75,7 +75,7 @@ use crate::tmp::vibration;
 /// let (d, nu) = (data.flexural(), data.nu());
 /// let mut x = vec![0.0; free.len()];
 /// let b = vec![0.0; free.len()];
-/// let mut workspace = PcgWorkspace::new(free.len());
+/// let mut workspace = PcgWorkspace::new(free.len(), &pool);
 /// let info = solve_owned(
 ///     &ctx,
 ///     grid,
@@ -244,7 +244,7 @@ pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> 
     let step_diag = jacobi(ctx, grid, &mut exchange, &free, &|grid, i, j, _| {
         newmark::diagonal_of(&data, step, grid, i, j)
     })?;
-    let mut workspace = PcgWorkspace::new(free.len());
+    let mut workspace = PcgWorkspace::new(free.len(), &pool);
     let mut short_x = vec![0.0; free.len()];
     let mut short_b = vec![0.0; free.len()];
     let mut zeros = vec![0.0; n];
@@ -552,7 +552,7 @@ mod tests {
 
         let mut x = vec![0.0; free.len()];
         let pool = ParallelContext::new(1).unwrap();
-        let mut workspace = PcgWorkspace::new(free.len());
+        let mut workspace = PcgWorkspace::new(free.len(), &pool);
         let mut exchange = StripExchange::new(&ctx, grid, &pool).unwrap();
         let info = solve_owned(
             &ctx,

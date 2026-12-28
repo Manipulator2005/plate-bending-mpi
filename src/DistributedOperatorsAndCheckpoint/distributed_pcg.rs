@@ -4,6 +4,8 @@
 //! локально. Скалярные произведения и нормы суммируются по процессам:
 //! у всех рангов одни и те же \(\alpha\), \(\beta\) и решение об останове.
 
+use std::sync::Mutex;
+
 use super::agree_result;
 use crate::ReductionAndSolution::pcg::{PcgInfo, StopStatus, compute_residual, stop_check};
 use crate::errors::{ProjectError, ProjectResult};
@@ -31,14 +33,33 @@ pub struct PcgWorkspace {
 }
 
 impl PcgWorkspace {
-    /// Выделить буферы длины `n` — размера локального куска `x` и `b`.
-    pub fn new(n: usize) -> Self {
-        Self {
-            residual: vec![0.0; n],
-            z: vec![0.0; n],
-            p: vec![0.0; n],
-            ap: vec![0.0; n],
+    /// Первое касание: поток i обнуляет один и тот же диапазон во всех четырёх векторах.
+    pub fn new(n: usize, pool: &ParallelContext) -> Self {
+        // До запуска рабочих потоков только резервируем память.
+        let mut fields = std::array::from_fn(|_| Box::<[f64]>::new_uninit_slice(n));
+        if n > 0 {
+            let block = n.div_ceil(pool.nthreads());
+            let chunks = fields
+                .each_mut()
+                .map(|field| field.chunks_mut(block).map(Mutex::new).collect::<Vec<_>>());
+            pool.install(|| {
+                rayon::broadcast(|worker| {
+                    for field in &chunks {
+                        if let Some(chunk) = field.get(worker.index()) {
+                            let mut values =
+                                chunk.lock().expect("участок принадлежит одному потоку");
+                            for value in values.iter_mut() {
+                                value.write(0.0);
+                            }
+                        }
+                    }
+                });
+            });
         }
+        // SAFETY: кусков не больше, чем потоков. broadcast завершил запись
+        // во все куски каждого массива. При n == 0 массивы пусты.
+        let [residual, z, p, ap] = fields.map(|field| unsafe { field.assume_init() }.into_vec());
+        Self { residual, z, p, ap }
     }
 
     pub fn len(&self) -> usize {
@@ -201,7 +222,21 @@ pub fn pcg_solve(
 
 #[cfg(test)]
 mod tests {
-    use super::ParallelContext;
+    use super::{ParallelContext, PcgWorkspace};
+
+    #[test]
+    fn workspace_initializes_all_four_vectors() {
+        for threads in [1, 3, 8] {
+            let pool = ParallelContext::new(threads).unwrap();
+            for n in [0, 1, 5, 24, 65537] {
+                let ws = PcgWorkspace::new(n, &pool);
+                for field in [&ws.residual, &ws.z, &ws.p, &ws.ap] {
+                    assert_eq!(field.len(), n);
+                    assert!(field.iter().all(|&x| x == 0.0));
+                }
+            }
+        }
+    }
 
     #[test]
     fn rank_without_unknowns_skips_the_update() {
