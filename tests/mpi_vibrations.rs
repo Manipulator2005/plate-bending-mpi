@@ -219,6 +219,38 @@ fn vibrations_and_restart() {
 }
 
 #[test]
+fn conflicting_paths_preserve_input_and_checkpoint() {
+    let case = Experiment::new("conflicting-paths");
+    let input = case.0.join("input.txt");
+    let checkpoint = case.0.join("state.bin");
+    let alias = case.0.join("report.txt");
+    fs::write(&checkpoint, b"saved checkpoint").unwrap();
+    fs::hard_link(&checkpoint, &alias).unwrap();
+    for (output, state) in [
+        (&input, &checkpoint),
+        (&alias, &checkpoint),
+        (&alias, &input),
+    ] {
+        let result = Command::new("mpirun")
+            .args(["--timeout", "15", "-n", "2"])
+            .arg(env!("CARGO_BIN_EXE_plate-vibration"))
+            .arg("--input")
+            .arg(&input)
+            .arg("--output")
+            .arg(output)
+            .arg("--checkpoint")
+            .arg(state)
+            .args(["--steps", "1", "--threads", "1"])
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("invalid arguments"));
+        assert_eq!(fs::read_to_string(&input).unwrap(), PROBLEM);
+        assert_eq!(fs::read(&checkpoint).unwrap(), b"saved checkpoint");
+    }
+}
+
+#[test]
 fn invalid_checkpoint() {
     let case = Experiment::new("invalid-checkpoint");
     let path = case.0.join("state.bin");

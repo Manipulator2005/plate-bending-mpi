@@ -5,10 +5,13 @@
 //! [`execute`] проводит шаги и пишет отчёт. Сам шаг Ньюмарка и энергия
 //! лежат в [`crate::tmp`], пока ветки участников не слиты.
 
+use mpi::collective::SystemOperation;
+use mpi::traits::{Communicator, CommunicatorCollectives, Root};
 use std::cell::RefCell;
 use std::sync::Mutex;
 
 use super::report::{self, Segment};
+use crate::DistributedOperatorsAndCheckpoint::checkpoint::parameter_checksum;
 use crate::DistributedOperatorsAndCheckpoint::distributed_operator::prepare_owned;
 use crate::DistributedOperatorsAndCheckpoint::distributed_pcg::pcg_solve_collective;
 use crate::DistributedOperatorsAndCheckpoint::{
@@ -225,6 +228,104 @@ fn motion_field(n: usize, pool: &ParallelContext, source: Option<Vec<f64>>) -> V
     unsafe { field.assume_init() }.into_vec()
 }
 
+/// До первого обмена сверяем постановку и параметры, определяющие ход расчёта.
+/// Число потоков локально для ранга, а отчёт открывает только ранг 0.
+fn check_launch(ctx: &Context, config: &Config, data: &Data) -> ProjectResult<()> {
+    if ctx.size() == 1 {
+        return Ok(());
+    }
+    let checkpoint = config
+        .checkpoint
+        .as_deref()
+        .map(|path| path.as_os_str().as_encoded_bytes());
+    let fields = [
+        ("--steps", u64::from(config.steps.is_some())),
+        ("--steps", config.steps.unwrap_or_default()),
+        ("--time", config.time_end.to_bits()),
+        ("--tau", config.tau.to_bits()),
+        ("--resume", u64::from(config.resume)),
+        ("--checkpoint", u64::from(checkpoint.is_some())),
+        (
+            "--checkpoint",
+            checkpoint.map_or(0, |path| path.len() as u64),
+        ),
+        ("размер сетки по x", data.grid().n_x() as u64),
+        ("размер сетки по y", data.grid().n_y() as u64),
+        ("контрольная сумма постановки", parameter_checksum(data)),
+    ];
+    let values = fields.map(|(_, value)| value);
+    let (mut low, mut high) = (values, values);
+    ctx.world
+        .all_reduce_into(&values[..], &mut low[..], SystemOperation::min());
+    ctx.world
+        .all_reduce_into(&values[..], &mut high[..], SystemOperation::max());
+    if let Some(i) = low.iter().zip(high).position(|(&a, b)| a != b) {
+        return Err(ProjectError::InvalidArgs(format!(
+            "MPI-процессы задали разные значения параметра {}",
+            fields[i].0
+        )));
+    }
+
+    // Теперь все ранги входят в эту ветку вместе и принимают одинаковое число байтов.
+    if let Some(path) = checkpoint {
+        let mut reference = path.to_vec();
+        ctx.world
+            .process_at_rank(0)
+            .broadcast_into(&mut reference[..]);
+        if ctx.allreduce_sum(f64::from(reference != path)) != 0.0 {
+            return Err(ProjectError::InvalidArgs(
+                "MPI-процессы задали разные пути --checkpoint".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Защищаем вход и контрольную точку до открытия отчёта с усечением.
+fn check_files(config: &Config) -> ProjectResult<()> {
+    use std::os::unix::fs::MetadataExt;
+    use std::path::Path;
+
+    fn same_file(a: &Path, b: &Path) -> std::io::Result<bool> {
+        if a == b {
+            return Ok(true);
+        }
+        if a.try_exists()? && b.try_exists()? {
+            let (x, y) = (a.metadata()?, b.metadata()?);
+            return Ok(x.dev() == y.dev() && x.ino() == y.ino());
+        }
+        // Два ещё не созданных файла могут иметь разные пути к одному каталогу.
+        if a.file_name() != b.file_name() {
+            return Ok(false);
+        }
+        let parent = |p: &Path| {
+            p.parent()
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .unwrap_or(Path::new("."))
+                .canonicalize()
+        };
+        Ok(parent(a)? == parent(b)?)
+    }
+
+    let output = config.output_path.as_deref();
+    let checkpoint = config.checkpoint.as_deref();
+    for path in output.into_iter().chain(checkpoint) {
+        if same_file(&config.input_path, path)? {
+            return Err(ProjectError::InvalidArgs(
+                "входной файл нельзя использовать для записи отчёта или контрольной точки".into(),
+            ));
+        }
+    }
+    if let (Some(report), Some(state)) = (output, checkpoint)
+        && same_file(report, state)?
+    {
+        return Err(ProjectError::InvalidArgs(
+            "отчёт и контрольная точка должны записываться в разные файлы".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Продвинуть колебания. Снаружи этот вход закрыт: его выбирает [`crate::run`].
 pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> {
     let data = agree_result(
@@ -233,6 +334,8 @@ pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> 
     )?;
     let grid = data.grid();
     let total = agree_result(ctx, step_count(config.time_end, config.tau))?;
+    check_launch(ctx, config, &data)?;
+    agree_result(ctx, check_files(config))?;
     let free = agree_result(ctx, OwnedFree::new(grid, ctx, &hinge_mask(grid)))?;
     let pool = agree_result(ctx, ParallelContext::new(config.threads))?;
     let mut exchange = StripExchange::new(ctx, grid, &pool)?;

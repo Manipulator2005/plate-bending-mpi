@@ -268,7 +268,7 @@ fn same_scalar<T: Equivalence + Copy + PartialEq>(
 }
 
 /// Контрольная сумма постановки. Один и тот же вход даёт одно число на всех рангах.
-fn parameter_checksum(data: &Data) -> u64 {
+pub(crate) fn parameter_checksum(data: &Data) -> u64 {
     let mut total = 0u64;
     let mut index = 0u64;
     let mut push = |bytes: &[u8]| {

@@ -131,6 +131,33 @@ pub fn step(
     loss: &mut f64,
     pool: &ParallelContext,
 ) -> ProjectResult<PcgInfo> {
+    // До изменения состояния все ранги должны подтвердить размеры своих буферов.
+    let full = [
+        d.len(),
+        v.len(),
+        a.len(),
+        zeros.len(),
+        load_now.len(),
+        load_next.len(),
+        stiff.len(),
+        damp.len(),
+        previous_v.len(),
+    ];
+    let short = [
+        short_x.len(),
+        short_b.len(),
+        step_diag.len(),
+        workspace.len(),
+    ];
+    let ready =
+        if full.iter().any(|&n| n != free.owned_len()) || short.iter().any(|&n| n != free.len()) {
+            Err(ProjectError::DimensionMismatch(
+                "размеры буферов шага Ньюмарка не совпадают с полосой ранга".into(),
+            ))
+        } else {
+            Ok(())
+        };
+    agree_result(ctx, ready)?;
     previous_v.copy_from_slice(v);
     let amplitude = data.q() * (OMEGA * time).cos();
     load_into(ctx, grid, exchange, data, amplitude, zeros, load_now)?;

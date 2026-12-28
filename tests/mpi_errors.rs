@@ -36,11 +36,63 @@ fn one_rank_failure_stops_every_rank() {
     let config = Config::from_args(["plate-vibration", "--input", path]).unwrap();
     assert!(run(Stage::Vibration(&ctx, &config)).is_err());
 
+    // Оба лимита корректны, но при разных лимитах ранги выйдут из цикла в разное время.
+    if ctx.size() > 1 {
+        let steps = if fail { "2" } else { "1" };
+        let config = Config::from_args([
+            "plate-vibration",
+            "--input",
+            "grids/tensor-3x3.pmf",
+            "--steps",
+            steps,
+        ])
+        .unwrap();
+        assert!(matches!(
+            run(Stage::Vibration(&ctx, &config)),
+            Err(ProjectError::InvalidArgs(message)) if message.contains("--steps")
+        ));
+        ctx.barrier();
+    }
+
     let data = Data::stage_one().unwrap();
     let grid = data.grid();
     let free = OwnedFree::new(grid, &ctx, &hinge_mask(grid)).unwrap();
     let pool = agree_result(&ctx, ParallelContext::new(2)).unwrap();
     let mut exchange = StripExchange::new(&ctx, grid, &pool).unwrap();
+    // Ошибка на одном ранге должна остановить шаг до копирования скорости и обменов.
+    let mut previous = vec![1.0; free.owned_len() + usize::from(fail)];
+    let field = || vec![0.0; free.owned_len()];
+    let short_field = || vec![0.0; free.len()];
+    let result = plate_bending::tmp::newmark::step(
+        &ctx,
+        grid,
+        &mut exchange,
+        &free,
+        &data,
+        0.01,
+        0.0,
+        plate_bending::tmp::newmark::system_factors(0.01).unwrap(),
+        &vec![1.0; free.len()],
+        &mut field(),
+        &mut field(),
+        &mut field(),
+        &mut PcgWorkspace::new(free.len(), &pool),
+        &mut short_field(),
+        &mut short_field(),
+        &mut field(),
+        &mut field(),
+        &mut field(),
+        &mut field(),
+        &mut field(),
+        &mut previous,
+        &mut 0.0,
+        &mut 0.0,
+        &pool,
+    );
+    assert!(result.is_err());
+    assert!(previous.iter().all(|&v| v == 1.0));
+    ctx.barrier();
+
     let u = vec![0.0; free.owned_len()];
     let mut v = u.clone();
     let identity = |_: &_, _, _, x: &[f64; 16]| Ok(*x);
