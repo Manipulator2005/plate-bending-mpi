@@ -6,6 +6,7 @@
 //! лежат в [`crate::tmp`], пока ветки участников не слиты.
 
 use std::cell::RefCell;
+use std::sync::Mutex;
 
 use super::report::{self, Segment};
 use crate::DistributedOperatorsAndCheckpoint::distributed_operator::prepare_owned;
@@ -199,6 +200,31 @@ struct Motion {
     time: f64,
 }
 
+/// Первое касание поля движения. При перезапуске переносим по одному
+/// полю, чтобы не держать в памяти вторую копию сразу всех трёх векторов.
+fn motion_field(n: usize, pool: &ParallelContext, source: Option<Vec<f64>>) -> Vec<f64> {
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut field = Box::<[f64]>::new_uninit_slice(n);
+    let block = n.div_ceil(pool.nthreads());
+    let chunks: Vec<_> = field.chunks_mut(block).map(Mutex::new).collect();
+    pool.install(|| {
+        rayon::broadcast(|worker| {
+            if let Some(chunk) = chunks.get(worker.index()) {
+                let start = worker.index() * block;
+                let mut values = chunk.lock().expect("участок принадлежит одному потоку");
+                for (offset, slot) in values.iter_mut().enumerate() {
+                    slot.write(source.as_ref().map_or(0.0, |src| src[start + offset]));
+                }
+            }
+        });
+    });
+    // SAFETY: участков не больше, чем потоков, и broadcast завершил
+    // запись каждого элемента до преобразования в Vec.
+    unsafe { field.assume_init() }.into_vec()
+}
+
 /// Продвинуть колебания. Снаружи этот вход закрыт: его выбирает [`crate::run`].
 pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> {
     let data = agree_result(
@@ -214,12 +240,12 @@ pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> 
 
     let n = free.owned_len();
     let mut motion = if config.resume {
-        read_motion(ctx, config, &data, n)?
+        read_motion(ctx, config, &data, n, &pool)?
     } else {
         Motion {
-            d: vec![0.0; n],
-            v: vec![0.0; n],
-            a: vec![0.0; n],
+            d: motion_field(n, &pool, None),
+            v: motion_field(n, &pool, None),
+            a: motion_field(n, &pool, None),
             completed: 0,
             time: 0.0,
         }
@@ -430,7 +456,13 @@ fn step_count(time_end: f64, tau: f64) -> ProjectResult<u64> {
     Ok(steps as u64)
 }
 
-fn read_motion(ctx: &Context, config: &Config, data: &Data, n: usize) -> ProjectResult<Motion> {
+fn read_motion(
+    ctx: &Context,
+    config: &Config,
+    data: &Data,
+    n: usize,
+    pool: &ParallelContext,
+) -> ProjectResult<Motion> {
     let path = agree_result(
         ctx,
         config
@@ -463,9 +495,9 @@ fn read_motion(ctx: &Context, config: &Config, data: &Data, n: usize) -> Project
     };
     agree_result(ctx, ready)?;
     Ok(Motion {
-        d: state.deflection,
-        v: state.velocity,
-        a: state.acceleration,
+        d: motion_field(n, pool, Some(state.deflection)),
+        v: motion_field(n, pool, Some(state.velocity)),
+        a: motion_field(n, pool, Some(state.acceleration)),
         completed: state.header.completed_steps,
         time: state.header.time,
     })
@@ -473,7 +505,7 @@ fn read_motion(ctx: &Context, config: &Config, data: &Data, n: usize) -> Project
 
 #[cfg(test)]
 mod tests {
-    use super::{ParallelContext, solve_owned};
+    use super::{ParallelContext, motion_field, solve_owned};
     use crate::BfsAndGeometry::bending::element_bending_action;
     use crate::DistributedOperatorsAndCheckpoint::{OwnedFree, PcgWorkspace, StripExchange};
     use crate::ElementalFormsOfLoadAndSupport::bc::hinge_mask;
@@ -484,6 +516,18 @@ mod tests {
     use crate::mpi::Context;
     use crate::solver::solve;
     use crate::tmp::forms::element_support_action;
+
+    #[test]
+    fn motion_fields_start_at_zero_or_restore_checkpoint_values() {
+        for threads in [1, 3, 8] {
+            let pool = ParallelContext::new(threads).unwrap();
+            for n in [0, 1, 5, 24, 65537] {
+                assert_eq!(motion_field(n, &pool, None), vec![0.0; n]);
+                let source: Vec<_> = (0..n).map(|i| i as f64 - 0.5).collect();
+                assert_eq!(motion_field(n, &pool, Some(source.clone())), source);
+            }
+        }
+    }
 
     #[test]
     fn one_rank_matches_the_static_solution() {
