@@ -2,7 +2,7 @@
 
 Часть Щуки. 
 
-Код: `src/BfsAndGeometry/viscous.rs`, `src/mpi/bending/mod.rs`, `src/mpi/bending/distribution.rs`, `src/mpi/bending/exchange.rs`, `src/mpi/bending/workspace.rs`, `src/mpi/bending/action.rs`, `src/mpi/bending/diagonal.rs`, `src/bin/bend-time.rs`, `scripts/bend-time.sh`, `scripts/bend-time.sbatch`. 
+Код: `src/BfsAndGeometry/viscous.rs`, `src/mpi/bending/mod.rs`, `src/mpi/bending/distribution.rs`, `src/mpi/bending/exchange.rs`, `src/mpi/bending/workspace.rs`, `src/mpi/bending/action.rs`, `src/mpi/bending/diagonal.rs`, `src/bin/bend-time.rs`, `bench/bend-time.sh`, `bench/bend-time.sbatch`.
 
 Исходные данные замера: [`results/bend-time-72432.csv`](../results/bend-time-72432.csv), журнал задания: [`results/bend-time-72432.txt`](../results/bend-time-72432.txt).
 
@@ -46,10 +46,10 @@
 На головном узле Nieve, из корня проекта, после сборки `course-inmost`:
 
 ```bash
-./scripts/bend-time.sh
+./bench/bend-time.sh
 ```
 
-Скрипт собирает `bend-time` в режиме release, ставит `scripts/bend-time.sbatch` в раздел `c32m384` и печатает журнал и CSV из `logs/`. Сетки задаются переменной `BEND_CELLS` (по умолчанию `"64 128 256"`), раздел — `BEND_PARTITION`.
+Скрипт собирает `bend-time` в режиме release, ставит `bench/bend-time.sbatch` в раздел `c32m384` и печатает журнал и CSV из `logs/`. Сетки задаются переменной `BEND_CELLS` (по умолчанию `"64 128 256"`), раздел — `BEND_PARTITION`.
 
 ## Узел и размещение
 

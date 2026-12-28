@@ -12,7 +12,7 @@
 //! Процессоры потоков всех рангов печатаются в stderr. Если два потока одного
 //! узла делят процессор, замер отменяется.
 //!
-//! Запускается из `scripts/bend-time.sbatch`.
+//! Запускается из `bench/bend-time.sbatch`.
 
 use std::collections::{BTreeSet, HashSet};
 use std::process::ExitCode;
