@@ -7,17 +7,21 @@ use crate::grid::Grid;
 use crate::parallel::ParallelContext;
 use rayon::prelude::*;
 use std::ops::Range;
+use std::sync::Mutex;
+use std::thread::{self, ThreadId};
 
 /// Во всех векторах сначала идут свои степени свободы, затем левый ореол.
 pub struct LocalWorkspace {
     /// Отдельный вектор вкладов для каждого куска элементов.
     pub partials: Vec<Vec<f64>>,
+    /// Потоки, которые первыми записали данные в соответствующие буферы.
+    owners: Vec<ThreadId>,
 }
 
 impl LocalWorkspace {
     /// Заполнить вклады элементов полосы `start..start + width` без вызовов MPI.
-    /// Левый столбец уже принят. После ошибки оператора перед редукцией
-    /// нужно заново успешно заполнить все буферы.
+    /// Нужен тот же пул, что и в `prepare`. Левый столбец уже принят.
+    /// После ошибки оператора заполните все буферы заново до редукции.
     pub fn fill_partials(
         &mut self,
         grid: &Grid,
@@ -39,6 +43,7 @@ impl LocalWorkspace {
         let chunks = self.partials.len();
         if u.len() != owned
             || left_column.len() != halo
+            || chunks != self.owners.len()
             || chunks != elements.min(pool.nthreads())
             || self.partials.iter().any(|p| p.len() != owned + halo)
         {
@@ -61,33 +66,48 @@ impl LocalWorkspace {
                 4 * (y * columns.len() + (x - columns.start)) + global % 4
             }
         };
-        pool.install(|| {
-            self.partials
-                .par_iter_mut()
-                .enumerate()
-                .try_for_each(|(chunk, partial)| {
-                    partial.fill(0.0);
-                    let start = chunk * elements / chunks;
-                    let end = (chunk + 1) * elements / chunks;
-                    for element in start..end {
-                        let i = strip.start + element / grid.n_y();
-                        let j = element % grid.n_y();
-                        let slots = grid.element_dofs(i, j)?.map(local_slot);
-                        let input = slots.map(|k| {
-                            if k < owned {
-                                u[k]
-                            } else {
-                                left_column[k - owned]
-                            }
-                        });
-                        let forces = operator(grid, i, j, &input)?;
-                        for (k, force) in slots.into_iter().zip(forces) {
-                            partial[k] += force;
+        // broadcast принимает общую ссылку на замыкание. Каждый поток берёт
+        // только свой изменяемый срез один раз на весь диапазон элементов.
+        let buffers: Vec<_> = self
+            .partials
+            .iter_mut()
+            .map(|p| Mutex::new(p.as_mut_slice()))
+            .collect();
+        let results = pool.install(|| {
+            rayon::broadcast(|worker| {
+                let chunk = worker.index();
+                if chunk >= chunks {
+                    return Ok(());
+                }
+                if thread::current().id() != self.owners[chunk] {
+                    return Err(ProjectError::InvalidArgs(
+                        "Для заполнения partials нужен пул, переданный в prepare".into(),
+                    ));
+                }
+                let mut partial = buffers[chunk].lock().expect("буфер захватывается один раз");
+                partial.fill(0.0);
+                let start = chunk * elements / chunks;
+                let end = (chunk + 1) * elements / chunks;
+                for element in start..end {
+                    let i = strip.start + element / grid.n_y();
+                    let j = element % grid.n_y();
+                    let slots = grid.element_dofs(i, j)?.map(local_slot);
+                    let input = slots.map(|k| {
+                        if k < owned {
+                            u[k]
+                        } else {
+                            left_column[k - owned]
                         }
+                    });
+                    let forces = operator(grid, i, j, &input)?;
+                    for (k, force) in slots.into_iter().zip(forces) {
+                        partial[k] += force;
                     }
-                    Ok(())
-                })
-        })
+                }
+                Ok(())
+            })
+        });
+        results.into_iter().collect()
     }
 
     /// Сложить готовые вклады кусков, перезаписав оба выходных вектора.
@@ -137,6 +157,7 @@ impl LocalWorkspace {
         if chunks == 0 {
             return Ok(Self {
                 partials: Vec::new(),
+                owners: Vec::new(),
             });
         }
 
@@ -145,19 +166,21 @@ impl LocalWorkspace {
         let len = (owned + halo) * grid.column_dofs();
 
         Ok(pool.install(|| {
-            // Каждый задействованный поток инициализирует свой буфер.
-            let mut partials = rayon::broadcast(|worker| {
-                if worker.index() < chunks {
-                    let mut values = Vec::with_capacity(len);
-                    values.resize(len, 0.0);
-                    values
-                } else {
-                    Vec::new()
+            let buffers = rayon::broadcast(|worker| {
+                if worker.index() >= chunks {
+                    return None;
                 }
+                let mut values = vec![0.0; len];
+                // Первое касание: calloc может дать лениво выделенные страницы.
+                // Реальная запись нужна даже при уже нулевом значении.
+                for value in &mut values {
+                    // SAFETY: value — уникальная ссылка на элемент этого вектора.
+                    unsafe { std::ptr::write_volatile(value, 0.0) };
+                }
+                Some((thread::current().id(), values))
             });
-            partials.truncate(chunks);
-
-            Self { partials }
+            let (owners, partials) = buffers.into_iter().flatten().unzip();
+            Self { partials, owners }
         }))
     }
 }
@@ -165,6 +188,50 @@ impl LocalWorkspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_worker_fills_its_own_buffer_on_every_call() {
+        let grid = Grid::new(&[0., 1., 2., 3.], &[0., 1., 2.]).unwrap();
+        let u = vec![0.0; grid.n_dofs()];
+        for threads in [1, 3, 8] {
+            let pool = ParallelContext::new(threads).unwrap();
+            let mut ws = LocalWorkspace::prepare(&grid, 0, 1, &pool).unwrap();
+            let owners = ws.owners.clone();
+            let chunks = owners.len();
+            for _ in 0..8 {
+                ws.fill_partials(
+                    &grid,
+                    0..3,
+                    &u,
+                    &[],
+                    &|_, i, j, _| {
+                        let element = i * 2 + j;
+                        let chunk = element * chunks / 6;
+                        assert_eq!(thread::current().id(), owners[chunk]);
+                        Ok([(chunk + 1) as f64; 16])
+                    },
+                    &pool,
+                )
+                .unwrap();
+                for (chunk, partial) in ws.partials.iter().enumerate() {
+                    let expected = 16 * (6 / chunks) * (chunk + 1);
+                    assert_eq!(partial.iter().sum::<f64>(), expected as f64);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_another_pool_of_the_same_size() {
+        let grid = Grid::new(&[0., 1., 2.], &[0., 1.]).unwrap();
+        let pool = ParallelContext::new(2).unwrap();
+        let other = ParallelContext::new(2).unwrap();
+        let mut ws = LocalWorkspace::prepare(&grid, 0, 1, &pool).unwrap();
+        let u = vec![1.0; grid.n_dofs()];
+        let result = ws.fill_partials(&grid, 0..2, &u, &[], &|_, _, _, x| Ok(*x), &other);
+        assert!(matches!(result, Err(ProjectError::InvalidArgs(_))));
+        assert!(ws.partials.iter().flatten().all(|&x| x == 0.0));
+    }
 
     #[test]
     fn parallel_assembly_matches_serial_on_uneven_strips() {

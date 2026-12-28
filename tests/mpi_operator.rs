@@ -17,7 +17,7 @@ use plate_bending::tmp::forms::{element_mass_action, element_support_action};
 use plate_bending::tmp::newmark::system_factors;
 use plate_bending::tmp::viscous::{Rectangle, element_viscous_action};
 
-type Element<'a> = dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]> + 'a;
+type Element<'a> = dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]> + Sync + 'a;
 
 /// Эталон использует только глобальные номера, без полос и обменов.
 fn serial(grid: &Grid, op: &Element<'_>, x: &[f64]) -> ProjectResult<Vec<f64>> {
@@ -81,8 +81,8 @@ fn distributed_operators_jacobi_and_pcg_match_serial() -> ProjectResult<()> {
     let mask = hinge_mask(grid);
     let free = OwnedFree::new(grid, &ctx, &mask)?;
     let owned = owned_indices(grid, &ctx);
-    let pool = agree_result(&ctx, ParallelContext::new(1))?;
-    let mut exchange = StripExchange::new(&ctx, grid);
+    let pool = agree_result(&ctx, ParallelContext::new(3))?;
+    let mut exchange = StripExchange::new(&ctx, grid, &pool)?;
 
     let stiffness = |g: &Grid, i, j, u: &[f64; 16]| {
         let (hx, hy) = (g.h_xi(i)?, g.h_yi(j)?);

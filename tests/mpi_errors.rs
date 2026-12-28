@@ -38,7 +38,8 @@ fn one_rank_failure_stops_every_rank() {
     let data = Data::stage_one().unwrap();
     let grid = data.grid();
     let free = OwnedFree::new(grid, &ctx, &hinge_mask(grid)).unwrap();
-    let mut exchange = StripExchange::new(&ctx, grid);
+    let pool = agree_result(&ctx, ParallelContext::new(2)).unwrap();
+    let mut exchange = StripExchange::new(&ctx, grid, &pool).unwrap();
     let u = vec![0.0; free.owned_len()];
     let mut v = u.clone();
     let identity = |_: &_, _, _, x: &[f64; 16]| Ok(*x);
@@ -66,7 +67,6 @@ fn one_rank_failure_stops_every_rank() {
             .is_err()
     );
 
-    let pool = agree_result(&ctx, ParallelContext::new(1)).unwrap();
     let mut workspace = PcgWorkspace::new(1);
     let copy = |x: &[f64], y: &mut [f64]| {
         y.copy_from_slice(x);
