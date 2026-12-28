@@ -8,6 +8,7 @@
 use std::cell::RefCell;
 
 use super::report::{self, Segment};
+use crate::DistributedOperatorsAndCheckpoint::distributed_operator::prepare_owned;
 use crate::DistributedOperatorsAndCheckpoint::{
     OwnedFree, PcgWorkspace, StripExchange, agree_result, pcg_solve as distributed_pcg_solve,
     read_checkpoint, write_checkpoint,
@@ -245,8 +246,7 @@ pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> 
         newmark::diagonal_of(&data, step, grid, i, j)
     })?;
     let mut workspace = PcgWorkspace::new(free.len(), &pool);
-    let mut short_x = vec![0.0; free.len()];
-    let mut short_b = vec![0.0; free.len()];
+    let (mut short_x, mut short_b) = prepare_owned(free.len(), &pool);
     let mut zeros = vec![0.0; n];
     let mut load_now = vec![0.0; n];
     let mut load_next = vec![0.0; n];

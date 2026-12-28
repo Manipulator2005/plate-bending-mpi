@@ -54,7 +54,7 @@ impl ColumnBuffers {
 }
 
 /// Первое касание: каждый поток обнуляет одинаковый участок обоих полей.
-fn prepare_owned(n: usize, pool: &ParallelContext) -> (Vec<f64>, Vec<f64>) {
+pub(crate) fn prepare_owned(n: usize, pool: &ParallelContext) -> (Vec<f64>, Vec<f64>) {
     if n == 0 {
         return (Vec::new(), Vec::new());
     }
