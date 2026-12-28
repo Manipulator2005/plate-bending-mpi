@@ -6,7 +6,9 @@ mode=${1:-smoke}
 case "$mode" in
     smoke) ranks=2; threads=2 ;;
     full) ranks=8; threads=4 ;;
-    short) ranks=4; threads=8 ;;
+    # Тест distributed_kernels запускает mpirun -n 5. Четырёх задач Slurm для этого мало.
+    # 8 × 4 даёт те же 32 ядра, что и конфигурация 4 × 8, и восемь слотов MPI.
+    short) ranks=8; threads=4 ;;
     test) ranks=5; threads=2 ;;
     restart) ranks=3; threads=${THREADS:-2} ;;
     run) ranks=${RANKS:-3}; threads=${THREADS:-2} ;;
@@ -53,4 +55,5 @@ echo "squeue -j $job"
 echo "tail -40 plate2-$job.log"
 echo "sacct -j $job --format=JobID,State,Elapsed,ExitCode"
 echo "ls bench/results/$job/"
+
 

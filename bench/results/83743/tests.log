@@ -1,0 +1,11 @@
+    Finished `release` profile [optimized] target(s) in 0.22s
+     Running tests/mpi_vibrations.rs (target/bench/release/deps/mpi_vibrations-bccda848a01c3ee2)
+
+running 4 tests
+test conflicting_paths_preserve_input_and_checkpoint ... ok
+test distributed_kernels ... ok
+test invalid_checkpoint ... ok
+test vibrations_and_restart ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 81.63s
+

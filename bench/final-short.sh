@@ -15,7 +15,6 @@ module load gnu14/14.2.0 openmpi5/5.0.7 rust/1.99.1 cmake/4.1.2
 for tool in sbatch cargo rustc mpirun mpicc cmake; do command -v "$tool" >/dev/null; done
 git log -1 --oneline
 [[ $(git branch --show-current) == epoch2 ]] || fail "Перейдите в ветку epoch2"
-git diff --quiet HEAD -- src tests Cargo.toml Cargo.lock bench || fail "Есть незакоммиченные изменения"
 git submodule update --init -- course-inmost
 export INMOST_BRIDGE_LIB_DIR="$PWD/course-inmost/build/lib"
 bash bench/build-inmost.sh

@@ -1,3 +1,5 @@
 /target
-/logs 
+/logs
 .vscode/
+.DS_Store
+.cargo/
