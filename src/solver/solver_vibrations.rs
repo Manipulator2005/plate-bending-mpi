@@ -273,12 +273,9 @@ pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> 
     })?;
     let mut workspace = PcgWorkspace::new(free.len(), &pool);
     let (mut short_x, mut short_b) = prepare_owned(free.len(), &pool);
-    let mut zeros = vec![0.0; n];
-    let mut load_now = vec![0.0; n];
-    let mut load_next = vec![0.0; n];
-    let mut stiff = vec![0.0; n];
-    let mut damp = vec![0.0; n];
-    let mut previous_v = vec![0.0; n];
+    let (mut load_now, mut load_next) = prepare_owned(n, &pool);
+    let (mut stiff, mut damp) = prepare_owned(n, &pool);
+    let (mut zeros, mut previous_v) = prepare_owned(n, &pool);
 
     let mut residual = 0.0;
     let mut iterations = 0usize;
