@@ -3,6 +3,7 @@
 use std::ops::Range;
 use std::sync::Mutex;
 
+use super::ElementOperator;
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
 use crate::mpi::{Context, PersistentRecv, PersistentSend};
@@ -112,7 +113,7 @@ impl<'a> StripExchange<'a> {
     /// Умножить оператор на кусок полосы `u` и записать результат в `v`.
     pub fn apply(
         &mut self,
-        operator: &(dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]> + Sync),
+        operator: &ElementOperator<'_>,
         grid: &Grid,
         ctx: &Context,
         u: &[f64],
@@ -141,7 +142,7 @@ impl<'a> StripExchange<'a> {
     /// обратно в короткий вектор той же длины.
     pub fn apply_free(
         &mut self,
-        operator: &(dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]> + Sync),
+        operator: &ElementOperator<'_>,
         grid: &Grid,
         ctx: &Context,
         free: &OwnedFree,
@@ -206,7 +207,7 @@ fn local_dof(grid: &Grid, columns: &Range<usize>, global: usize) -> Option<usize
 /// Записать свои силы в `v`, а силы левого стыка в `force_left`.
 #[allow(clippy::too_many_arguments)]
 fn mpi_operator(
-    operator: &(dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]> + Sync),
+    operator: &ElementOperator<'_>,
     grid: &Grid,
     strip: Range<usize>,
     u: &[f64],
@@ -223,7 +224,7 @@ fn mpi_operator(
 /// Обменять перемещения, применить оператор и вернуть силы на стык.
 #[allow(clippy::too_many_arguments)]
 fn exchange_and_apply(
-    operator: &(dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]> + Sync),
+    operator: &ElementOperator<'_>,
     grid: &Grid,
     ctx: &Context,
     from_left: Option<&mut PersistentRecv<'_>>,

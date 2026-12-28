@@ -1,9 +1,9 @@
 //! Полоса столбцов одного ранга и номера его неизвестных.
 
-use crate::mpi::Context;
 use super::action::agree_result;
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
+use crate::mpi::Context;
 use mpi::collective::SystemOperation;
 use mpi::traits::*;
 

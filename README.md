@@ -11,6 +11,45 @@
 **Оглавление:**
 [TOC]
 
+## Сборка epoch2
+
+Нужны Cargo, Open MPI с `mpicc`, CMake от 3.24 и компилятор C++17.
+Для первого запуска нужен доступ к подмодулю курса и архиву исходников INMOST.
+На macOS скрипт по умолчанию использует `gcc-16` и `g++-16`.
+Для другой версии GNU задайте `CC` и `CXX` перед первой сборкой.
+
+```bash
+bash bench/build-inmost.sh
+export INMOST_BRIDGE_LIB_DIR="$PWD/course-inmost/build/lib"
+if [ "$(uname -s)" = Darwin ]; then
+    export DYLD_LIBRARY_PATH="$INMOST_BRIDGE_LIB_DIR${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
+else
+    export LD_LIBRARY_PATH="$INMOST_BRIDGE_LIB_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
+cargo build --locked
+cargo test --locked --release
+```
+
+Скрипт инициализирует подмодуль и собирает библиотеку в `course-inmost/build/lib`.
+В новом терминале повторите настройку переменных окружения перед сборкой и запуском.
+Для локального архива задайте `COURSE_INMOST_ARCHIVE` с абсолютным путём.
+CMake сверит SHA-256 с закреплённой версией. Если библиотека уже собрана в другом месте,
+задайте `INMOST_BRIDGE_LIB_DIR` с абсолютным путём к каталогу библиотеки.
+При изменении ревизии подмодуля повторите сборку.
+
+На головном узле Nieve из корня репозитория выполните
+
+```bash
+module load gnu14/14.2.0 openmpi5/5.0.7 rust/1.99.1
+bash bench/build-inmost.sh
+bash bench/bench_vibrations.sh smoke
+```
+
+После завершения задания проверьте `bench/results/<JOB>/summary.csv` и файл
+`SUCCESS` в том же каталоге. Для проверки MPI без замеров используйте
+`bash bench/bench_vibrations.sh test`. Для серии замеров на сетке 16 × 16
+используйте `INPUT=bench/plate-16x16.txt bash bench/bench_vibrations.sh full`.
+
 ## Этап 1
 
 На первом этапе мы воспользовались рекомендуемым распределением работы:
@@ -151,7 +190,7 @@ moments
   - `action.rs` — умножение на \(K\) и на \(C_b\), проверки и замер участков;
   - `diagonal.rs` — диагонали \(K\) и \(C_b\) на своих узлах с возвратом вкладов стыка владельцу и `InverseDiagonal` — предобусловливатель Якоби для PCG; обращается уже сложенная диагональ, например \(\operatorname{diag} M + a \operatorname{diag} C_b + b \operatorname{diag} K\);
 - `src/bin/bend-time.rs` — замер одного умножения по образцу лекций, результат в CSV;
-- `scripts/bend-time.sbatch`, `scripts/bend-time.sh` — запуск замера на Nieve;
+- `bench/bend-time.sbatch`, `bench/bend-time.sh` — запуск замера на Nieve;
 - `tests/mpi_bending.rs` — сверка распределённого умножения с последовательным на 3 рангах.
 
 Что сделано:

@@ -117,9 +117,12 @@ pub(crate) fn line(
     work: f64,
     loss: f64,
     center_w: f64,
-    residual: f64,
-    iterations: usize,
+    info: crate::ReductionAndSolution::pcg::PcgInfo,
 ) -> String {
+    let crate::ReductionAndSolution::pcg::PcgInfo {
+        residual,
+        iterations,
+    } = info;
     format!(
         "step {step} time {time} energy {energy} work {work} loss {loss} center_w {center_w} residual {residual} iterations {iterations}"
     )

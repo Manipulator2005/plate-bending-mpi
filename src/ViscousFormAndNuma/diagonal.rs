@@ -2,8 +2,8 @@
 
 use super::action::LocalMultiply;
 use super::distribution::Distribution;
-use crate::BfsAndGeometry::bending::bending_element_diagonal;
 use super::viscous::viscous_element_diagonal;
+use crate::BfsAndGeometry::bending::bending_element_diagonal;
 use crate::data::Bending;
 use crate::errors::{ProjectError, ProjectResult};
 

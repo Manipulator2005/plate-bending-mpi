@@ -7,6 +7,7 @@ use plate_bending::DistributedOperatorsAndCheckpoint::{
 };
 use plate_bending::ElementalFormsOfLoadAndSupport::bc::hinge_mask;
 use plate_bending::ReductionAndSolution::pcg::pcg_solve;
+use plate_bending::ViscousFormAndNuma::viscous::{Rectangle, element_viscous_action};
 use plate_bending::data::Data;
 use plate_bending::errors::ProjectResult;
 use plate_bending::grid::Grid;
@@ -15,7 +16,6 @@ use plate_bending::parallel::ParallelContext;
 use plate_bending::solver::{jacobi, solve_owned};
 use plate_bending::tmp::forms::{element_mass_action, element_support_action};
 use plate_bending::tmp::newmark::system_factors;
-use plate_bending::tmp::viscous::{Rectangle, element_viscous_action};
 
 type Element<'a> = dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]> + Sync + 'a;
 
@@ -76,7 +76,11 @@ fn compare(ctx: &Context, name: &str, indices: &[usize], actual: &[f64], expecte
 #[test]
 fn distributed_operators_jacobi_and_pcg_match_serial() -> ProjectResult<()> {
     let ctx = Context::initialize().unwrap();
-    let data = Data::stage_one()?;
+    let initial = Data::stage_one()?;
+    let lx = initial.grid().lx();
+    let data = Data::new(initial.grid().clone(), initial.parameters(), move |x, _| {
+        0.02 * (1.0 + x / lx)
+    })?;
     let grid = data.grid();
     let mask = hinge_mask(grid);
     let free = OwnedFree::new(grid, &ctx, &mask)?;
@@ -101,7 +105,7 @@ fn distributed_operators_jacobi_and_pcg_match_serial() -> ProjectResult<()> {
     let damping = |g: &Grid, i, j, u: &[f64; 16]| {
         element_viscous_action(
             Rectangle::from_grid(g, i, j)?,
-            g.lx(),
+            &|x, _| 0.02 * (1.0 + x / lx),
             data.flexural(),
             data.nu(),
             u,

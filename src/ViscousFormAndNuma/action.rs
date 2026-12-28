@@ -1,14 +1,14 @@
 //! Умножение локального вектора на `K` и на `C_b`.
 
-use crate::mpi::Context;
 use super::distribution::Distribution;
 use super::exchange::local_slots;
+use super::viscous::viscous_element;
 use super::workspace::{ElementColumns, LocalWorkspace, element_forces};
 use crate::BfsAndGeometry::bending::bending_element;
-use super::viscous::viscous_element;
 use crate::data::Bending;
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
+use crate::mpi::Context;
 use mpi::collective::SystemOperation;
 use mpi::environment::time;
 use mpi::traits::*;
@@ -71,19 +71,7 @@ impl ActionTiming {
     }
 }
 
-/// Все ранги принимают одно решение о продолжении обмена.
-pub(super) fn agree_result<T>(ctx: &Context, local: ProjectResult<T>) -> ProjectResult<T> {
-    let failed = if local.is_err() { 1.0 } else { 0.0 };
-    if ctx.allreduce_sum(failed) == 0.0 {
-        return local;
-    }
-
-    local.and_then(|_| {
-        Err(ProjectError::InvalidArgs(
-            "другой MPI-ранг сообщил об ошибке при сборке оператора".into(),
-        ))
-    })
-}
+pub(super) use crate::DistributedOperatorsAndCheckpoint::agree_result;
 
 fn validate_action(
     distribution: &Distribution,
@@ -116,10 +104,11 @@ fn validate_action(
         .nthreads
         .min(distribution.elements.len() * multiply.grid.n_y());
     let buffers_match = multiply.workspace.force.len() == local_len
-        && multiply.workspace.partials.len() == chunk_count
+        && multiply.workspace.buffers.partials.len() == chunk_count
         && multiply.workspace.threads() == chunk_count
         && multiply
             .workspace
+            .buffers
             .partials
             .iter()
             .all(|partial| partial.len() == local_len);
@@ -128,7 +117,7 @@ fn validate_action(
             "рабочие буферы не совпадают с разрезом: ожидались {chunk_count} \
              кусков длины {local_len} и столько же потоков, получены {} кусков, \
              {} потоков и сила длины {}",
-            multiply.workspace.partials.len(),
+            multiply.workspace.buffers.partials.len(),
             multiply.workspace.threads(),
             multiply.workspace.force.len()
         )));

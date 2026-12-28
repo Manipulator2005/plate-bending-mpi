@@ -11,7 +11,8 @@ use plate_bending::ElementalFormsOfLoadAndSupport::operator::Stiffness;
 use plate_bending::data::Data;
 use plate_bending::grid::Grid;
 use plate_bending::mpi::Context;
-use plate_bending::solver::{OwnedSystem, solve, solve_owned};
+use plate_bending::parallel::ParallelContext;
+use plate_bending::solver::{solve, solve_owned};
 use plate_bending::tmp::forms::element_support_action;
 
 #[test]
@@ -83,21 +84,20 @@ fn one_rank_matches_the_static_solution() {
     };
 
     let mut x = vec![0.0; free.len()];
-    let mut workspace = PcgWorkspace::new(free.len());
-    let mut exchange = StripExchange::new(&ctx, grid);
+    let pool = ParallelContext::new(1).unwrap();
+    let mut workspace = PcgWorkspace::new(free.len(), &pool);
+    let mut exchange = StripExchange::new(&ctx, grid, &pool).unwrap();
     let info = solve_owned(
-        &mut OwnedSystem {
-            ctx: &ctx,
-            grid,
-            free: &free,
-            exchange: &mut exchange,
-        },
+        &ctx,
+        grid,
+        &free,
+        &mut exchange,
         &operator,
         &prec,
         &mut x,
         &b,
         &mut workspace,
-        1,
+        &pool,
     )
     .unwrap();
     assert!(info.residual < 1e-8, "residual {}", info.residual);
@@ -120,18 +120,16 @@ fn one_rank_matches_the_static_solution() {
 
     assert!(
         solve_owned(
-            &mut OwnedSystem {
-                ctx: &ctx,
-                grid,
-                free: &free,
-                exchange: &mut exchange,
-            },
+            &ctx,
+            grid,
+            &free,
+            &mut exchange,
             &operator,
             &prec,
             &mut [],
             &b,
             &mut workspace,
-            1,
+            &pool,
         )
         .is_err()
     );

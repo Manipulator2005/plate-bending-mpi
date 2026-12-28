@@ -10,6 +10,7 @@ use mpi::traits::{Communicator, CommunicatorCollectives, Root};
 use std::cell::RefCell;
 use std::sync::Mutex;
 
+use super::ElementOperator;
 use super::report::{self, Segment};
 use crate::DistributedOperatorsAndCheckpoint::checkpoint::parameter_checksum;
 use crate::DistributedOperatorsAndCheckpoint::distributed_operator::prepare_owned;
@@ -19,6 +20,7 @@ use crate::DistributedOperatorsAndCheckpoint::{
 };
 use crate::ElementalFormsOfLoadAndSupport::bc::hinge_mask;
 use crate::ReductionAndSolution::pcg::PcgInfo;
+use crate::ReductionAndSolution::pcg::VectorOperator;
 use crate::cli::vibrations::Config;
 use crate::data::Data;
 use crate::errors::{ProjectError, ProjectResult};
@@ -100,13 +102,15 @@ use crate::tmp::vibration;
 /// assert!(info.residual < 1e-8);
 /// assert!(x.iter().all(|value| *value == 0.0));
 /// ```
+// Сохраняем публичный интерфейс решателя и отдельный аргумент пула.
+#[allow(clippy::too_many_arguments)]
 pub fn solve_owned(
     ctx: &Context,
     grid: &Grid,
     free: &OwnedFree,
     exchange: &mut StripExchange<'_>,
-    operator: &(dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]> + Sync),
-    prec: &dyn Fn(&[f64], &mut [f64]) -> ProjectResult<()>,
+    operator: &ElementOperator<'_>,
+    prec: &VectorOperator<'_>,
     x: &mut [f64],
     b: &[f64],
     workspace: &mut PcgWorkspace,
@@ -178,7 +182,7 @@ pub fn jacobi(
     grid: &Grid,
     exchange: &mut StripExchange<'_>,
     free: &OwnedFree,
-    diagonal: &(dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]> + Sync),
+    diagonal: &ElementOperator<'_>,
 ) -> ProjectResult<Vec<f64>> {
     let pool = exchange.pool();
     let (zeros, mut owned) = prepare_owned(free.owned_len(), pool);
@@ -380,8 +384,10 @@ pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> 
     let (mut stiff, mut damp) = prepare_owned(n, &pool);
     let (mut zeros, mut previous_v) = prepare_owned(n, &pool);
 
-    let mut residual = 0.0;
-    let mut iterations = 0usize;
+    let mut info = PcgInfo {
+        residual: 0.0,
+        iterations: 0,
+    };
     if !config.resume {
         newmark::load_into(
             ctx,
@@ -393,7 +399,7 @@ pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> 
             &mut load_now,
         )?;
         agree_result(ctx, free.restrict_into(&load_now, &mut short_b))?;
-        let info = newmark::solve_linear(
+        info = newmark::solve_linear(
             ctx,
             grid,
             &free,
@@ -407,43 +413,24 @@ pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> 
             &pool,
         )?;
         agree_result(ctx, free.expand_into(&short_x, &mut motion.a))?;
-        residual = info.residual;
-        iterations = info.iterations;
     }
 
     let mut work = 0.0;
     let mut loss = 0.0;
-    let energy_start = vibration::mechanical_energy(
-        ctx,
-        &pool,
-        grid,
-        &mut exchange,
-        &data,
-        &motion.v,
-        &motion.d,
-        &mut stiff,
-    )?;
+    let energy_start =
+        vibration::mechanical_energy(ctx, &mut exchange, &data, &motion.v, &motion.d, &mut stiff)?;
     let mut center_w = report::center_deflection(ctx, grid, &motion.d);
     if !config.resume {
         report::emit(
             ctx,
             &mut output,
-            &report::line(
-                0,
-                0.0,
-                energy_start,
-                0.0,
-                0.0,
-                center_w,
-                residual,
-                iterations,
-            ),
+            &report::line(0, 0.0, energy_start, 0.0, 0.0, center_w, info),
         )?;
     }
 
     let mut taken = 0u64;
     while motion.completed < total && config.steps.is_none_or(|limit| taken < limit) {
-        let info = newmark::step(
+        info = newmark::step(
             ctx,
             grid,
             &mut exchange,
@@ -473,7 +460,6 @@ pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> 
         // Время — число шагов на шаг, а не сумма: сумма копит округление.
         motion.time = motion.completed as f64 * config.tau;
         taken += 1;
-        residual = info.residual;
         center_w = report::center_deflection(ctx, grid, &motion.d);
         report::emit(
             ctx,
@@ -483,8 +469,6 @@ pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> 
                 motion.time,
                 vibration::mechanical_energy(
                     ctx,
-                    &pool,
-                    grid,
                     &mut exchange,
                     &data,
                     &motion.v,
@@ -494,22 +478,13 @@ pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> 
                 work,
                 loss,
                 center_w,
-                residual,
-                info.iterations,
+                info,
             ),
         )?;
     }
 
-    let energy_end = vibration::mechanical_energy(
-        ctx,
-        &pool,
-        grid,
-        &mut exchange,
-        &data,
-        &motion.v,
-        &motion.d,
-        &mut stiff,
-    )?;
+    let energy_end =
+        vibration::mechanical_energy(ctx, &mut exchange, &data, &motion.v, &motion.d, &mut stiff)?;
     report::emit(
         ctx,
         &mut output,
@@ -537,7 +512,7 @@ pub(crate) fn execute(ctx: &Context, config: &Config) -> ProjectResult<Segment> 
         work,
         loss,
         center_w,
-        last_residual: residual,
+        last_residual: info.residual,
     })
 }
 
@@ -605,17 +580,7 @@ fn read_motion(
 
 #[cfg(test)]
 mod tests {
-    use super::{ParallelContext, motion_field, solve_owned};
-    use crate::BfsAndGeometry::bending::element_bending_action;
-    use crate::DistributedOperatorsAndCheckpoint::{OwnedFree, PcgWorkspace, StripExchange};
-    use crate::ElementalFormsOfLoadAndSupport::bc::hinge_mask;
-    use crate::ElementalFormsOfLoadAndSupport::free::{free_diagonal, reduced_rhs};
-    use crate::ElementalFormsOfLoadAndSupport::load::assemble_load;
-    use crate::data::Data;
-    use crate::grid::Grid;
-    use crate::mpi::Context;
-    use crate::solver::solve;
-    use crate::tmp::forms::element_support_action;
+    use super::{ParallelContext, motion_field};
 
     #[test]
     fn motion_fields_start_at_zero_or_restore_checkpoint_values() {
@@ -627,122 +592,5 @@ mod tests {
                 assert_eq!(motion_field(n, &pool, Some(source.clone())), source);
             }
         }
-    }
-
-    #[test]
-    fn one_rank_matches_the_static_solution() {
-        let ctx = Context::initialize().expect("MPI");
-        if ctx.size() != 1 {
-            return;
-        }
-        let data = Data::stage_one().unwrap();
-        let serial = solve(&data, 1).unwrap();
-        let grid = data.grid();
-        let mask = hinge_mask(grid);
-        let free = OwnedFree::new(grid, &ctx, &mask).unwrap();
-        let (flexural, nu, ks) = (data.flexural(), data.nu(), data.ks());
-
-        let mut load = vec![0.0; grid.n_dofs()];
-        let q = data.q();
-        assemble_load(grid, data.load(), move |_, _| q, &mut load).unwrap();
-        let rhs = reduced_rhs(grid, flexural, nu, ks, data.pillow(), &mask, &load, 1).unwrap();
-        let mut on_free = vec![0.0; grid.n_dofs()];
-        for (k, &global) in mask.free.iter().enumerate() {
-            on_free[global] = rhs[k];
-        }
-        let mut b = Vec::new();
-        for j in 0..grid.y_lines().len() {
-            for i in 0..grid.x_lines().len() {
-                for &global in &grid.node_dofs(i, j).unwrap() {
-                    if mask.is_free(global) {
-                        b.push(on_free[global]);
-                    }
-                }
-            }
-        }
-
-        let operator = |grid: &Grid, i: usize, j: usize, u: &[f64; 16]| {
-            let (hx, hy) = (grid.h_xi(i)?, grid.h_yi(j)?);
-            let mut force = element_bending_action(hx, hy, flexural, nu, u)?;
-            if data.on_pillow(i, j)? {
-                let support = element_support_action(hx, hy, ks, u)?;
-                for (slot, extra) in force.iter_mut().zip(support) {
-                    *slot += extra;
-                }
-            }
-            Ok(force)
-        };
-        let diag_free = free_diagonal(grid, flexural, nu, ks, data.pillow(), &mask, 1).unwrap();
-        let mut diag_full = vec![0.0; grid.n_dofs()];
-        for (k, &global) in mask.free.iter().enumerate() {
-            diag_full[global] = diag_free[k];
-        }
-        let mut diag = Vec::new();
-        for j in 0..grid.y_lines().len() {
-            for i in 0..grid.x_lines().len() {
-                for &global in &grid.node_dofs(i, j).unwrap() {
-                    if mask.is_free(global) {
-                        diag.push(diag_full[global]);
-                    }
-                }
-            }
-        }
-        let prec = |residual: &[f64], z: &mut [f64]| {
-            for (zi, (&ri, &aii)) in z.iter_mut().zip(residual.iter().zip(&diag)) {
-                *zi = ri / aii;
-            }
-            Ok(())
-        };
-
-        let mut x = vec![0.0; free.len()];
-        let pool = ParallelContext::new(1).unwrap();
-        let mut workspace = PcgWorkspace::new(free.len(), &pool);
-        let mut exchange = StripExchange::new(&ctx, grid, &pool).unwrap();
-        let info = solve_owned(
-            &ctx,
-            grid,
-            &free,
-            &mut exchange,
-            &operator,
-            &prec,
-            &mut x,
-            &b,
-            &mut workspace,
-            &pool,
-        )
-        .unwrap();
-        assert!(info.residual < 1e-8, "residual {}", info.residual);
-
-        let mut full = vec![0.0; grid.n_dofs()];
-        let mut k = 0;
-        for j in 0..grid.y_lines().len() {
-            for i in 0..grid.x_lines().len() {
-                for &global in &grid.node_dofs(i, j).unwrap() {
-                    if mask.is_free(global) {
-                        full[global] = x[k];
-                        k += 1;
-                    }
-                }
-            }
-        }
-        for (global, (got, want)) in full.iter().zip(&serial.displacement).enumerate() {
-            assert!((got - want).abs() < 1e-6, "dof {global}: {got} vs {want}");
-        }
-
-        assert!(
-            solve_owned(
-                &ctx,
-                grid,
-                &free,
-                &mut exchange,
-                &operator,
-                &prec,
-                &mut [],
-                &b,
-                &mut workspace,
-                &pool,
-            )
-            .is_err()
-        );
     }
 }

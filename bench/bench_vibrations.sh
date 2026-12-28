@@ -23,6 +23,11 @@ if ! command -v cargo >/dev/null; then export PATH="$HOME/.cargo/bin:$PATH"; fi
 for tool in cargo rustc mpicc mpirun; do
     command -v "$tool" || { echo "Проверьте модули курса для $tool" >&2; exit 1; }
 done
+export INMOST_BRIDGE_LIB_DIR="${INMOST_BRIDGE_LIB_DIR:-$PWD/course-inmost/build/lib}"
+if [[ ! -f "$INMOST_BRIDGE_LIB_DIR/libcourse_inmost.so" ]]; then
+    bash bench/build-inmost.sh
+fi
+export LD_LIBRARY_PATH="$INMOST_BRIDGE_LIB_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export INPUT="${INPUT:-bench/plate.txt}"
 [[ -r "$INPUT" ]] || { echo "Не найден файл $INPUT" >&2; exit 1; }
 NIEVE_RUST=$(rustc --version)
@@ -33,7 +38,7 @@ mpirun --version
 export CARGO_TARGET_DIR="$PWD/target/bench"
 if [[ $mode == full || $mode == test ]]; then
     cargo test --release --locked --no-run \
-        --test mpi_vibrations --test mpi_errors --test mpi_operator
+        --test mpi_vibrations --test mpi_bending --test mpi_errors --test mpi_operator
 fi
 if [[ $mode != test ]]; then
     cargo build --release --locked --bin plate-vibration

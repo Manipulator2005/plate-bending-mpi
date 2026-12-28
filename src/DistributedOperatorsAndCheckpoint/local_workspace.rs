@@ -1,5 +1,6 @@
 //! Переиспользуемые буферы для сборки сил на полосе одного ранга.
 
+use super::ElementOperator;
 use super::distributed::split_grid;
 use super::distributed_operator::owned_node_columns;
 use crate::errors::{ProjectError, ProjectResult};
@@ -28,7 +29,7 @@ impl LocalWorkspace {
         strip: Range<usize>,
         u: &[f64],
         left_column: &[f64],
-        operator: &(dyn Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]> + Sync),
+        operator: &ElementOperator<'_>,
         pool: &ParallelContext,
     ) -> ProjectResult<()> {
         if strip.start > strip.end || strip.end > grid.n_x() {
@@ -66,6 +67,29 @@ impl LocalWorkspace {
                 4 * (y * columns.len() + (x - columns.start)) + global % 4
             }
         };
+        self.fill_mapped(
+            grid,
+            strip,
+            (u, left_column),
+            |dofs| Ok(dofs.map(local_slot)),
+            operator,
+            pool,
+        )
+    }
+
+    /// Один алгоритм для вычисляемой нумерации StripExchange и таблицы Distribution.
+    pub(crate) fn fill_mapped(
+        &mut self,
+        grid: &Grid,
+        strip: Range<usize>,
+        (u, left_column): (&[f64], &[f64]),
+        slots_for: impl Fn([usize; 16]) -> ProjectResult<[usize; 16]> + Sync,
+        operator: &ElementOperator<'_>,
+        pool: &ParallelContext,
+    ) -> ProjectResult<()> {
+        let elements = strip.len() * grid.n_y();
+        let chunks = self.owners.len();
+        let owned = u.len();
         // broadcast принимает общую ссылку на замыкание. Каждый поток берёт
         // только свой изменяемый срез один раз на весь диапазон элементов.
         let buffers: Vec<_> = self
@@ -73,41 +97,35 @@ impl LocalWorkspace {
             .iter_mut()
             .map(|p| Mutex::new(p.as_mut_slice()))
             .collect();
-        let results = pool.install(|| {
-            rayon::broadcast(|worker| {
-                let chunk = worker.index();
-                if chunk >= chunks {
-                    return Ok(());
-                }
-                if thread::current().id() != self.owners[chunk] {
-                    return Err(ProjectError::InvalidArgs(
-                        "Для заполнения partials нужен пул, переданный в prepare".into(),
-                    ));
-                }
-                let mut partial = buffers[chunk].lock().expect("буфер захватывается один раз");
-                partial.fill(0.0);
-                let start = chunk * elements / chunks;
-                let end = (chunk + 1) * elements / chunks;
-                for element in start..end {
-                    let i = strip.start + element / grid.n_y();
-                    let j = element % grid.n_y();
-                    let slots = grid.element_dofs(i, j)?.map(local_slot);
-                    let input = slots.map(|k| {
-                        if k < owned {
-                            u[k]
-                        } else {
-                            left_column[k - owned]
-                        }
-                    });
-                    let forces = operator(grid, i, j, &input)?;
-                    for (k, force) in slots.into_iter().zip(forces) {
-                        partial[k] += force;
+        pool.on_chunks(chunks, |chunk| {
+            if thread::current().id() != self.owners[chunk] {
+                return Err(ProjectError::InvalidArgs(
+                    "Для заполнения partials нужен пул, переданный в prepare".into(),
+                ));
+            }
+            let mut partial = buffers[chunk].lock().expect("буфер захватывается один раз");
+            partial.fill(0.0);
+            let start = chunk * elements / chunks;
+            let end = (chunk + 1) * elements / chunks;
+            for element in start..end {
+                let i = strip.start + element / grid.n_y();
+                let j = element % grid.n_y();
+                let slots = slots_for(grid.element_dofs(i, j)?)?;
+                let input = slots.map(|k| {
+                    if k < owned {
+                        u[k]
+                    } else {
+                        left_column[k - owned]
                     }
+                });
+                let forces = operator(grid, i, j, &input)?;
+                for (k, force) in slots.into_iter().zip(forces) {
+                    partial[k] += force;
                 }
-                Ok(())
-            })
-        });
-        results.into_iter().collect()
+            }
+            Ok(())
+        })?;
+        Ok(())
     }
 
     /// Сложить готовые вклады кусков, перезаписав оба выходных вектора.
@@ -153,6 +171,15 @@ impl LocalWorkspace {
             )));
         }
         let (start, width) = split_grid(rank as usize, size as usize, grid);
+        Self::for_strip(grid, start, width, pool)
+    }
+
+    pub(crate) fn for_strip(
+        grid: &Grid,
+        start: usize,
+        width: usize,
+        pool: &ParallelContext,
+    ) -> ProjectResult<Self> {
         let chunks = pool.nthreads().min(width * grid.n_y());
         if chunks == 0 {
             return Ok(Self {
@@ -165,23 +192,18 @@ impl LocalWorkspace {
         let halo = usize::from(start > 0);
         let len = (owned + halo) * grid.column_dofs();
 
-        Ok(pool.install(|| {
-            let buffers = rayon::broadcast(|worker| {
-                if worker.index() >= chunks {
-                    return None;
-                }
-                let mut values = vec![0.0; len];
-                // Первое касание: calloc может дать лениво выделенные страницы.
-                // Реальная запись нужна даже при уже нулевом значении.
-                for value in &mut values {
-                    // SAFETY: value — уникальная ссылка на элемент этого вектора.
-                    unsafe { std::ptr::write_volatile(value, 0.0) };
-                }
-                Some((thread::current().id(), values))
-            });
-            let (owners, partials) = buffers.into_iter().flatten().unzip();
-            Self { partials, owners }
-        }))
+        let buffers = pool.on_chunks(chunks, |_| {
+            let mut values = vec![0.0; len];
+            // Первое касание: calloc может дать лениво выделенные страницы.
+            // Реальная запись нужна даже при уже нулевом значении.
+            for value in &mut values {
+                // SAFETY: value — уникальная ссылка на элемент этого вектора.
+                unsafe { std::ptr::write_volatile(value, 0.0) };
+            }
+            Ok((thread::current().id(), values))
+        })?;
+        let (owners, partials) = buffers.into_iter().unzip();
+        Ok(Self { partials, owners })
     }
 }
 

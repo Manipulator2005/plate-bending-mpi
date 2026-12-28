@@ -119,6 +119,13 @@ pub fn plate_from_geometry(geometry: &Geometry) -> ProjectResult<OrderedPlate> {
                 "угол ячейки указывает за пределы списка узлов".into(),
             ));
         }
+        if corners
+            .iter()
+            .enumerate()
+            .any(|(i, node)| corners[..i].contains(node))
+        {
+            return Err(ProjectError::InvalidArgs("ячейка повторяет вершину".into()));
+        }
         for edge in 0..4 {
             let (x1, y1) = nodes[corners[edge]];
             let (x2, y2) = nodes[corners[(edge + 1) % 4]];
@@ -362,6 +369,13 @@ mod tests {
         assert_eq!(plate.grid.n_nodes(), 25);
         assert_eq!(plate.grid.n_dofs(), 100);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn backtracking_along_two_sides_is_not_a_rectangle() {
+        let mut cell = square();
+        cell.nodes = vec![0, 1, 2, 1];
+        assert!(plate_from_geometry(&cell).is_err());
     }
 
     #[test]

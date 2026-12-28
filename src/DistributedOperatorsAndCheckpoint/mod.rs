@@ -15,6 +15,10 @@
 use crate::errors::{ProjectError, ProjectResult};
 use crate::mpi::Context;
 
+/// Вклад одного элемента в локальную сборку.
+pub type ElementOperator<'a> =
+    dyn Fn(&crate::grid::Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]> + Sync + 'a;
+
 pub mod checkpoint;
 pub mod distributed;
 pub mod distributed_operator;

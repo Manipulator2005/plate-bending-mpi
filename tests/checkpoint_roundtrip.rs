@@ -2,9 +2,7 @@
 //!
 //! `MPI_Init` допускается один раз на процесс, поэтому тест живёт в своём бинарнике.
 
-use plate_bending::DistributedOperatorsAndCheckpoint::{
-    CheckpointRecord, read_checkpoint, write_checkpoint,
-};
+use plate_bending::DistributedOperatorsAndCheckpoint::{read_checkpoint, write_checkpoint};
 use plate_bending::data::Data;
 use plate_bending::mpi::{Context, FileMode, with_file};
 
@@ -26,18 +24,28 @@ fn roundtrip_restores_fields_and_rejects_a_short_file() {
     ));
 
     with_file(&ctx, &path, FileMode::Write, |file| {
+        let inconsistent = write_checkpoint(
+            &ctx,
+            file,
+            &data,
+            4,
+            0.01,
+            0.05,
+            &deflection,
+            &velocity,
+            &acceleration,
+        );
+        assert!(inconsistent.is_err());
         write_checkpoint(
             &ctx,
             file,
             &data,
-            CheckpointRecord {
-                completed_steps: 4,
-                tau: 0.01,
-                time: 0.04,
-                deflection: &deflection,
-                velocity: &velocity,
-                acceleration: &acceleration,
-            },
+            4,
+            0.01,
+            0.04,
+            &deflection,
+            &velocity,
+            &acceleration,
         )
         .unwrap();
     });

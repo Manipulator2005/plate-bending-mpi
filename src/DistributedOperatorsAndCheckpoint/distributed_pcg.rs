@@ -7,6 +7,7 @@
 use std::sync::Mutex;
 
 use super::agree_result;
+use crate::ReductionAndSolution::pcg::VectorOperator;
 use crate::ReductionAndSolution::pcg::{PcgInfo, StopStatus, compute_residual, stop_check};
 use crate::errors::{ProjectError, ProjectResult};
 use crate::mpi::Context;
@@ -62,6 +63,10 @@ impl PcgWorkspace {
         Self { residual, z, p, ap }
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.residual.is_empty()
+    }
+
     pub fn len(&self) -> usize {
         self.residual.len()
     }
@@ -106,8 +111,8 @@ fn global_norm(ctx: &Context, a: &[f64], pool: &ParallelContext) -> ProjectResul
 /// Решение остаётся в локальном `x` каждого ранга.
 pub fn pcg_solve(
     ctx: &Context,
-    prec: &dyn Fn(&[f64], &mut [f64]) -> ProjectResult<()>,
-    operator: &dyn Fn(&[f64], &mut [f64]) -> ProjectResult<()>,
+    prec: &VectorOperator<'_>,
+    operator: &VectorOperator<'_>,
     x: &mut [f64],
     b: &[f64],
     workspace: &mut PcgWorkspace,
@@ -121,8 +126,8 @@ pub fn pcg_solve(
 /// Оператор уже согласует ошибки на всех рангах до возврата из вызова.
 pub(crate) fn pcg_solve_collective(
     ctx: &Context,
-    prec: &dyn Fn(&[f64], &mut [f64]) -> ProjectResult<()>,
-    operator: &dyn Fn(&[f64], &mut [f64]) -> ProjectResult<()>,
+    prec: &VectorOperator<'_>,
+    operator: &VectorOperator<'_>,
     x: &mut [f64],
     b: &[f64],
     workspace: &mut PcgWorkspace,

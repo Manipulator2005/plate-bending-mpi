@@ -259,7 +259,11 @@ fn execute(ctx: &Context, run: &Run) -> ProjectResult<()> {
     let grid = Grid::new(&lines, &lines)?;
     let dist = Distribution::connect(ctx, &grid)?;
     let table = agree(ctx, dist.local_of_global(grid.n_dofs()))?;
-    let mut workspace = agree(ctx, dist.prepare(&grid, run.threads))?;
+    let pool = agree(
+        ctx,
+        plate_bending::parallel::ParallelContext::new(run.threads),
+    )?;
+    let mut workspace = agree(ctx, dist.prepare_in_pool(&grid, &pool))?;
     check_placement(ctx, &workspace, run.threads)?;
 
     let global_u: Vec<f64> = (0..grid.n_dofs())

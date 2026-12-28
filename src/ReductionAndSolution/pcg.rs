@@ -7,6 +7,9 @@ use crate::errors::ProjectError;
 use crate::errors::ProjectResult;
 use crate::parallel::ParallelContext;
 
+/// Применение матрицы или предобусловливателя к вектору.
+pub type VectorOperator<'a> = dyn Fn(&[f64], &mut [f64]) -> ProjectResult<()> + 'a;
+
 /// Абсолютная часть критерия остановки для безразмерных проверок.
 const ABS_TOL: f64 = 1e-10;
 /// Относительная часть критерия остановки, умножается на `||b||`.
@@ -33,7 +36,7 @@ pub enum StopStatus {
 
 /// Посчитать истинную невязку. Функция нужна тестам.
 pub fn compute_residual(
-    operator: &dyn Fn(&[f64], &mut [f64]) -> ProjectResult<()>,
+    operator: &VectorOperator<'_>,
     x: &[f64],
     b: &[f64],
     residual: &mut [f64],
@@ -120,8 +123,8 @@ pub fn stop_check(
 /// assert!(result.residual < 1e-7);
 /// ```
 pub fn pcg_solve(
-    prec: &dyn Fn(&[f64], &mut [f64]) -> ProjectResult<()>,
-    operator: &dyn Fn(&[f64], &mut [f64]) -> ProjectResult<()>,
+    prec: &VectorOperator<'_>,
+    operator: &VectorOperator<'_>,
     x: &mut [f64],
     b: &[f64],
     nthreads: usize,
@@ -131,8 +134,8 @@ pub fn pcg_solve(
 }
 
 pub(crate) fn pcg_in_pool(
-    prec: &dyn Fn(&[f64], &mut [f64]) -> ProjectResult<()>,
-    operator: &dyn Fn(&[f64], &mut [f64]) -> ProjectResult<()>,
+    prec: &VectorOperator<'_>,
+    operator: &VectorOperator<'_>,
     x: &mut [f64],
     b: &[f64],
     pool: &ParallelContext,
@@ -142,7 +145,7 @@ pub(crate) fn pcg_in_pool(
             "Vectors' sizes are not equal in pcg_solve".into(),
         ));
     }
-    let mut iter_num = 0 as usize;
+    let mut iter_num = 0_usize;
     // allocations before hot-cycle
     let mut residual = vec![0.0; x.len()];
     let mut z = vec![0.0; x.len()];

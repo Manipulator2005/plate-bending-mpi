@@ -1,15 +1,15 @@
 //! Пул потоков, закрепление за ядрами и силы прямоугольников одного ранга.
 
-use crate::mpi::Context;
 use super::action::ActionTiming;
 use super::distribution::Distribution;
+use crate::DistributedOperatorsAndCheckpoint::LocalWorkspace as ElementBuffers;
 use crate::ReductionAndSolution::reduction::chunk_idx;
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
+use crate::mpi::Context;
+use crate::parallel::ParallelContext;
 use mpi::collective::SystemOperation;
 use mpi::traits::*;
-use rayon::{ThreadPool, ThreadPoolBuilder};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Mutex, PoisonError};
 
 /// Процессоры потоков одного ранга. Номера процессоров сравнимы только
@@ -24,24 +24,24 @@ pub struct RankCpus {
 /// Буферы кусков и пул потоков. Создаются один раз на все умножения.
 pub struct LocalWorkspace {
     /// Буфер куска, длина `owned.len() + halo.len()`.
-    pub partials: Vec<Vec<f64>>,
+    pub(crate) buffers: ElementBuffers,
     /// Свои силы и силы фиктивных узлов в хвосте.
     pub force: Vec<f64>,
     /// Время умножений этого ранга, накопленное с последнего сброса.
     pub timing: ActionTiming,
     /// Поток `k` закреплён за своим процессором и всегда считает кусок `k`.
     /// `None`, если у ранга нет прямоугольников.
-    pool: Option<ThreadPool>,
+    pool: Option<ParallelContext>,
     /// Логический процессор потока `k` по данным ОС.
     cpus: Vec<usize>,
 }
 
 impl LocalWorkspace {
-    /// Число потоков пула, равное числу кусков.
+    /// Число потоков, обрабатывающих непустые куски этой полосы.
     pub fn threads(&self) -> usize {
         self.pool
             .as_ref()
-            .map_or(0, ThreadPool::current_num_threads)
+            .map_or(0, |pool| self.buffers.partials.len().min(pool.nthreads()))
     }
 
     /// cpus_over_ranks(ctx, width) -> Vec<RankCpus>
@@ -86,8 +86,6 @@ fn local_degrees(
     local_of_global: &[Option<usize>],
     local_len: usize,
     global_dofs: &[usize; 16],
-    i: usize,
-    j: usize,
 ) -> ProjectResult<[usize; 16]> {
     let mut slots = [0; 16];
     for (slot, &global) in slots.iter_mut().zip(global_dofs) {
@@ -98,7 +96,7 @@ fn local_degrees(
             .filter(|&index| index < local_len)
             .ok_or_else(|| {
                 ProjectError::OutOfBounds(format!(
-                    "у элемента ({i}, {j}) нет локального места \
+                    "нет локального места \
                      для глобального номера {global}"
                 ))
             })?;
@@ -113,32 +111,6 @@ pub(super) struct ElementColumns<'a> {
     pub(super) grid: &'a Grid,
     pub(super) local_of_global: &'a [Option<usize>],
     pub(super) u: &'a [f64],
-}
-
-/// Силы прямоугольников одного куска. Пишет только в буфер, которого коснулся этот поток.
-fn add_chunk(
-    chunk: usize,
-    columns: &ElementColumns<'_>,
-    chunk_count: usize,
-    partial: &mut [f64],
-    element_action: &impl Fn(&Grid, usize, usize, &[f64; 16]) -> ProjectResult<[f64; 16]>,
-) -> ProjectResult<()> {
-    let local_len = columns.u.len();
-    let n_columns = columns.elements.len();
-    let element_count = n_columns * columns.grid.n_y();
-    write_zeros(partial);
-    for element in chunk_idx(chunk, element_count, chunk_count) {
-        let i = columns.elements.start + element % n_columns;
-        let j = element / n_columns;
-        let global_dofs = columns.grid.element_dofs(i, j)?;
-        let slots = local_degrees(columns.local_of_global, local_len, &global_dofs, i, j)?;
-        let element_input = slots.map(|index| columns.u[index]);
-        let force = element_action(columns.grid, i, j, &element_input)?;
-        for (index, value) in slots.into_iter().zip(force) {
-            partial[index] += value;
-        }
-    }
-    Ok(())
 }
 
 /// Сумма кусков в своём отрезке `force`. Складывает поток, который этот отрезок записал.
@@ -165,7 +137,7 @@ pub(super) fn element_forces(
     let element_count = n_columns * columns.grid.n_y();
     let chunk_count = nthreads.min(element_count);
     let LocalWorkspace {
-        partials,
+        buffers,
         force,
         pool,
         ..
@@ -174,21 +146,18 @@ pub(super) fn element_forces(
         return Ok(());
     };
 
-    let partial_slots = lock_each(partials.iter_mut().map(Vec::as_mut_slice));
-    on_each_chunk(pool, |chunk| {
-        add_chunk(
-            chunk,
-            columns,
-            chunk_count,
-            &mut take(&partial_slots[chunk]),
-            &element_action,
-        )
-    })?;
-
-    let partials = partials.as_slice();
+    buffers.fill_mapped(
+        columns.grid,
+        columns.elements.clone(),
+        columns.u.split_at(owned_len),
+        |dofs| local_degrees(columns.local_of_global, columns.u.len(), &dofs),
+        &element_action,
+        pool,
+    )?;
+    let partials = &buffers.partials;
     let (owned, halo) = force.split_at_mut(owned_len);
     let force_slots = lock_each(cut_chunks(owned, chunk_count).into_iter());
-    on_each_chunk(pool, |chunk| {
+    pool.on_chunks(chunk_count, |chunk| {
         let start = chunk_idx(chunk, owned_len, chunk_count).start;
         reduce_chunk(&mut take(&force_slots[chunk]), start, partials);
         Ok(())
@@ -197,47 +166,13 @@ pub(super) fn element_forces(
     Ok(())
 }
 
-/// Выполнить `work(k)` на потоке `k` пула, по одному разу на каждом потоке.
-/// Паника потока возвращается ошибкой, чтобы её увидели остальные ранги.
-///
-/// Первое касание держится на раздаче: кусок `k` обязан считать тот поток,
-/// который закреплён за `k`-м ядром и первым записал буфер куска. `par_iter`
-/// раздаёт работу перехватом и такого не обещает, а заводить закреплённые
-/// потоки через `thread::scope` на каждое умножение значит мерить вместе
-/// со счётом заведение и закрепление потоков.
-/// `broadcast` запускает замыкание ровно один раз на каждом потоке пула
-/// и передаёт его постоянный индекс.
-fn on_each_chunk<T: Send>(
-    pool: &ThreadPool,
-    work: impl Fn(usize) -> ProjectResult<T> + Sync,
-) -> ProjectResult<Vec<T>> {
-    pool.broadcast(|context| {
-        catch_unwind(AssertUnwindSafe(|| work(context.index()))).unwrap_or_else(|_| {
-            Err(ProjectError::Numerical(
-                "рабочий поток завершился паникой".into(),
-            ))
-        })
-    })
-    .into_iter()
-    .collect()
-}
-
-/// Отрезки кусков для `on_each_chunk`: поток `k` берёт только отрезок `k`, поэтому замки не спорят.
+/// Отрезки кусков для `on_chunks`: поток `k` берёт только отрезок `k`, поэтому замки не спорят.
 fn lock_each<'a>(slices: impl Iterator<Item = &'a mut [f64]>) -> Vec<Mutex<&'a mut [f64]>> {
     slices.map(Mutex::new).collect()
 }
 
 fn take<'g, 'a>(slot: &'g Mutex<&'a mut [f64]>) -> std::sync::MutexGuard<'g, &'a mut [f64]> {
     slot.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-#[allow(clippy::same_item_push)]
-fn touch_zeros(len: usize) -> Vec<f64> {
-    let mut values = Vec::with_capacity(len);
-    for _ in 0..len {
-        values.push(0.0);
-    }
-    values
 }
 
 fn write_zeros(slots: &mut [f64]) {
@@ -259,92 +194,6 @@ fn cut_chunks(values: &mut [f64], chunk_count: usize) -> Vec<&mut [f64]> {
     chunks
 }
 
-unsafe extern "C" {
-    /// Логический процессор, на котором сейчас выполняется поток, или `-1`.
-    safe fn sched_getcpu() -> std::ffi::c_int;
-}
-
-/// Номер процессора по данным ОС.
-///
-/// Закрепление только запрещает остальные процессоры: поток может ещё
-/// работать на старом. `yield_now` отдаёт системе остаток текущего кванта.
-/// Когда она возвращает поток к работе, он уже стоит на разрешённом
-/// процессоре, и только тогда спрашивается номер.
-fn observed_cpu() -> Option<usize> {
-    for _ in 0..1000 {
-        std::thread::yield_now();
-        if let Ok(cpu) = usize::try_from(sched_getcpu()) {
-            return Some(cpu);
-        }
-    }
-    None
-}
-
-/// Закрепляет поток за `core` и возвращает процессор, который подтвердила ОС.
-fn pin_chunk(core: core_affinity::CoreId, chunk: usize) -> ProjectResult<usize> {
-    if !core_affinity::set_for_current(core) {
-        return Err(ProjectError::InvalidArgs(format!(
-            "не удалось закрепить кусок {chunk} за CPU {}",
-            core.id
-        )));
-    }
-    match observed_cpu() {
-        Some(cpu) if cpu == core.id => Ok(cpu),
-        observed => Err(ProjectError::InvalidArgs(format!(
-            "кусок {chunk} закреплён за CPU {}, а ОС сообщает {observed:?}",
-            core.id
-        ))),
-    }
-}
-
-/// Номера из списка процессоров ядра Linux вида `0-3,32-35`.
-fn parse_cpu_list(text: &str) -> Option<Vec<usize>> {
-    let mut cpus = Vec::new();
-    for part in text.trim().split(',').filter(|part| !part.is_empty()) {
-        match part.split_once('-') {
-            Some((first, last)) => cpus.extend(first.parse::<usize>().ok()?..=last.parse().ok()?),
-            None => cpus.push(part.parse().ok()?),
-        }
-    }
-    Some(cpus)
-}
-
-/// Логические процессоры того же физического ядра, что и `cpu`, включая его самого.
-fn thread_siblings(cpu: usize) -> Option<Vec<usize>> {
-    let path = format!("/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list");
-    parse_cpu_list(&std::fs::read_to_string(path).ok()?)
-}
-
-/// По одному логическому процессору на физическое ядро: первый из маски процесса.
-/// Процессор, о соседях которого ОС не сообщает, считается отдельным ядром.
-fn one_per_core(logical: &[core_affinity::CoreId]) -> Vec<core_affinity::CoreId> {
-    let mut taken = std::collections::HashSet::new();
-    logical
-        .iter()
-        .copied()
-        .filter(|core| {
-            let siblings = thread_siblings(core.id).unwrap_or_else(|| vec![core.id]);
-            let first = siblings.into_iter().min().unwrap_or(core.id);
-            taken.insert(first)
-        })
-        .collect()
-}
-
-/// Процессоры для кусков. Если физических ядер в маске хватает на все куски,
-/// каждый кусок получает своё ядро; иначе берутся все логические процессоры маски.
-fn chunk_cores(chunk_count: usize) -> ProjectResult<Vec<core_affinity::CoreId>> {
-    let mut logical = core_affinity::get_core_ids()
-        .filter(|cores| !cores.is_empty())
-        .ok_or_else(|| ProjectError::InvalidArgs("нет доступных логических процессоров".into()))?;
-    logical.sort_by_key(|core| core.id);
-    let physical = one_per_core(&logical);
-    Ok(if physical.len() >= chunk_count {
-        physical
-    } else {
-        logical
-    })
-}
-
 /// Отпечаток имени узла: номера процессоров разных узлов сравнивать нельзя.
 fn node_key() -> u64 {
     use std::hash::{Hash, Hasher};
@@ -355,51 +204,46 @@ fn node_key() -> u64 {
 }
 
 impl Distribution {
-    /// prepare(grid, nthreads) -> Result<LocalWorkspace, ProjectError>
-    ///
-    /// Заводит пул Rayon по потоку на кусок и один раз закрепляет поток `k`
-    /// за `k`-м физическим ядром маски процесса, по одному логическому процессору
-    /// на ядро. Закрепление сверяется с `sched_getcpu`. Затем каждый поток первым
-    /// записывает нули в свой буфер и свой отрезок силы. Пул живёт вместе
-    /// с `LocalWorkspace`, поэтому умножения больше не заводят и не закрепляют потоков.
+    /// Для самостоятельного запуска. При наличии пула используйте prepare_in_pool.
     pub fn prepare(&self, grid: &Grid, nthreads: usize) -> ProjectResult<LocalWorkspace> {
         if nthreads == 0 {
             return Err(ProjectError::InvalidArgs(
-                "число кусков должно быть положительным".into(),
+                "число потоков должно быть положительным".into(),
             ));
         }
+        let chunks = nthreads.min(self.elements.len() * grid.n_y());
+        self.prepare_in_pool(grid, &ParallelContext::new(chunks.max(1))?)
+    }
 
-        let element_count = self.elements.len() * grid.n_y();
-        let chunk_count = nthreads.min(element_count);
-
-        if chunk_count == 0 {
-            return Ok(LocalWorkspace {
-                partials: Vec::new(),
-                force: Vec::new(),
-                timing: ActionTiming::default(),
-                pool: None,
-                cpus: Vec::new(),
-            });
+    /// Буферы принадлежат переданному пулу. Копия контекста разделяет его потоки.
+    pub fn prepare_in_pool(
+        &self,
+        grid: &Grid,
+        pool: &ParallelContext,
+    ) -> ProjectResult<LocalWorkspace> {
+        if self.elements.start > self.elements.end || self.elements.end > grid.n_x() {
+            return Err(ProjectError::OutOfBounds("полоса вне сетки".into()));
         }
-
-        let cores = chunk_cores(chunk_count)?;
-        let pool = ThreadPoolBuilder::new()
-            .num_threads(chunk_count)
-            .thread_name(|chunk| format!("plate-chunk-{chunk}"))
-            .build()
-            .map_err(|error| {
-                ProjectError::InvalidArgs(format!("не удалось завести пул потоков: {error}"))
-            })?;
-        let cpus = on_each_chunk(&pool, |chunk| pin_chunk(cores[chunk % cores.len()], chunk))?;
-
+        let buffers =
+            ElementBuffers::for_strip(grid, self.elements.start, self.elements.len(), pool)?;
+        let chunk_count = buffers.partials.len();
         let owned_len = self.owned.len();
         let local_len = owned_len + self.halo.len();
-        let partials = on_each_chunk(&pool, |_| Ok(touch_zeros(local_len)))?;
-
+        if buffers.partials.iter().any(|part| part.len() != local_len)
+            || (chunk_count == 0 && local_len != 0)
+        {
+            return Err(ProjectError::DimensionMismatch(
+                "размеры полосы и буферов не совпадают".into(),
+            ));
+        }
+        #[cfg(target_os = "linux")]
+        let cpus = pool.cpus(chunk_count)?;
+        #[cfg(not(target_os = "linux"))]
+        let cpus = Vec::new();
         let mut force = vec![0.0; local_len];
         let (owned, halo) = force.split_at_mut(owned_len);
         let force_slots = lock_each(cut_chunks(owned, chunk_count).into_iter());
-        on_each_chunk(&pool, |chunk| {
+        pool.on_chunks(chunk_count, |chunk| {
             write_zeros(&mut take(&force_slots[chunk]));
             Ok(())
         })?;
@@ -407,10 +251,10 @@ impl Distribution {
         write_zeros(halo);
 
         Ok(LocalWorkspace {
-            partials,
+            buffers,
             force,
             timing: ActionTiming::default(),
-            pool: Some(pool),
+            pool: (chunk_count > 0).then(|| pool.clone()),
             cpus,
         })
     }
@@ -431,8 +275,8 @@ mod tests {
         let workspace = rank1.prepare(&grid, 3).unwrap();
         let chunks = 3.min(rank1.elements.len() * grid.n_y());
         let local_len = rank1.owned.len() + rank1.halo.len();
-        assert_eq!(workspace.partials.len(), chunks);
-        assert!(workspace.partials.iter().all(|partial| {
+        assert_eq!(workspace.buffers.partials.len(), chunks);
+        assert!(workspace.buffers.partials.iter().all(|partial| {
             partial.len() == local_len && partial.iter().all(|value| *value == 0.0)
         }));
         assert_eq!(workspace.force.len(), local_len);
@@ -442,7 +286,7 @@ mod tests {
 
         let idle = Distribution::new(&grid, 4, 5).unwrap();
         let empty = idle.prepare(&grid, 2).unwrap();
-        assert!(empty.partials.is_empty());
+        assert!(empty.buffers.partials.is_empty());
         assert!(empty.force.is_empty());
         assert_eq!(empty.threads(), 0);
         assert!(rank1.prepare(&grid, 0).is_err());
@@ -452,10 +296,19 @@ mod tests {
     fn chunk_runs_on_the_same_thread_every_time() {
         let grid = stage_one();
         let rank1 = Distribution::new(&grid, 1, 2).unwrap();
-        let workspace = rank1.prepare(&grid, 3).unwrap();
+        let original = ParallelContext::new(4).unwrap();
+        let workspace = rank1.prepare_in_pool(&grid, &original).unwrap();
         let pool = workspace.pool.as_ref().unwrap();
+        let chunk_count = workspace.threads();
+        assert_eq!(
+            original
+                .on_chunks(chunk_count, |_| Ok(std::thread::current().id()))
+                .unwrap(),
+            pool.on_chunks(chunk_count, |_| Ok(std::thread::current().id()))
+                .unwrap()
+        );
         let who = || {
-            on_each_chunk(pool, |chunk| {
+            pool.on_chunks(chunk_count, |chunk| {
                 let thread = std::thread::current();
                 Ok((thread.id(), thread.name().map(str::to_owned), chunk))
             })
@@ -470,48 +323,5 @@ mod tests {
                 Some(format!("plate-chunk-{chunk}").as_str())
             );
         }
-    }
-
-    #[test]
-    fn cpu_lists_are_read_like_the_kernel_writes_them() {
-        assert_eq!(parse_cpu_list("0,32\n"), Some(vec![0, 32]));
-        assert_eq!(parse_cpu_list("0-2,32-33"), Some(vec![0, 1, 2, 32, 33]));
-        assert_eq!(parse_cpu_list("5"), Some(vec![5]));
-        assert_eq!(parse_cpu_list("0-x"), None);
-    }
-
-    #[test]
-    fn chunks_sit_on_distinct_cores_confirmed_by_the_os() {
-        let grid = stage_one();
-        let rank1 = Distribution::new(&grid, 1, 2).unwrap();
-        let workspace = rank1.prepare(&grid, 2).unwrap();
-        let cpus = &workspace.cpus;
-        assert_eq!(cpus.len(), workspace.threads());
-        let logical = core_affinity::get_core_ids().unwrap();
-        if one_per_core(&logical).len() >= cpus.len() {
-            let mut cores: Vec<_> = cpus
-                .iter()
-                .map(|&cpu| {
-                    thread_siblings(cpu)
-                        .and_then(|list| list.into_iter().min())
-                        .unwrap_or(cpu)
-                })
-                .collect();
-            cores.sort_unstable();
-            cores.dedup();
-            assert_eq!(cores.len(), cpus.len());
-        }
-    }
-
-    #[test]
-    fn panic_in_a_chunk_becomes_an_error() {
-        let pool = ThreadPoolBuilder::new().num_threads(2).build().unwrap();
-        let result = on_each_chunk(&pool, |chunk| {
-            if chunk == 1 {
-                panic!("кусок 1");
-            }
-            Ok(chunk)
-        });
-        assert!(matches!(result, Err(ProjectError::Numerical(_))));
     }
 }

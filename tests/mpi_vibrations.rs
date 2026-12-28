@@ -43,6 +43,8 @@ fn distributed_kernels() {
             cargo
                 .args([
                     "--test",
+                    "mpi_bending",
+                    "--test",
                     "mpi_errors",
                     "--test",
                     "mpi_operator",

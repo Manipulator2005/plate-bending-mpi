@@ -1,9 +1,9 @@
 //! Обмен номерами и значениями фиктивных узлов с соседним рангом.
 
-use crate::mpi::Context;
 use super::action::agree_result;
 use super::distribution::{Distribution, NeighborDofs};
 use crate::errors::{ProjectError, ProjectResult};
+use crate::mpi::Context;
 use mpi::request::WaitGuard;
 use mpi::traits::*;
 

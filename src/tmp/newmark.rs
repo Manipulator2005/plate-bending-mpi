@@ -17,6 +17,7 @@ use crate::DistributedOperatorsAndCheckpoint::{
     OwnedFree, PcgWorkspace, StripExchange, agree_result,
 };
 use crate::ReductionAndSolution::pcg::PcgInfo;
+use crate::ViscousFormAndNuma::viscous::{Rectangle, element_viscous_action, viscous_matrix};
 use crate::data::Data;
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
@@ -27,7 +28,6 @@ use crate::tmp::forms::{
     element_load, element_mass_action, element_mass_diagonal, element_support_action,
     element_support_diagonal,
 };
-use crate::tmp::viscous::{Rectangle, element_viscous_action, viscous_matrix};
 use rayon::prelude::*;
 
 const OMEGA: f64 = 5.0;
@@ -313,7 +313,13 @@ pub(crate) fn diagonal_of(
     }
     if factors.damping != 0.0 {
         let rectangle = Rectangle::from_grid(grid, i, j)?;
-        let viscous = viscous_matrix(rectangle, grid.lx(), data.flexural(), data.nu())?.1;
+        let viscous = viscous_matrix(
+            rectangle,
+            &|x, y| data.eta(x, y),
+            data.flexural(),
+            data.nu(),
+        )?
+        .1;
         add(&mut diag, viscous, factors.damping);
     }
     if factors.stiffness != 0.0 {
@@ -360,7 +366,13 @@ fn action_of(
     }
     if factors.damping != 0.0 {
         let rectangle = Rectangle::from_grid(grid, i, j)?;
-        let viscous = element_viscous_action(rectangle, grid.lx(), data.flexural(), data.nu(), u)?;
+        let viscous = element_viscous_action(
+            rectangle,
+            &|x, y| data.eta(x, y),
+            data.flexural(),
+            data.nu(),
+            u,
+        )?;
         add(&mut force, viscous, factors.damping);
     }
     if factors.stiffness != 0.0 {

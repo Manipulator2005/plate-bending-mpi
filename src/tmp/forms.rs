@@ -157,8 +157,8 @@ mod tests {
         for r in 0..16 {
             assert!((columns[r][r] - diagonal[r]).abs() < 1e-15);
             assert!(diagonal[r] > 0.0);
-            for s in 0..16 {
-                assert!((columns[s][r] - columns[r][s]).abs() < 1e-15);
+            for (column, &value) in columns.iter().zip(&columns[r]) {
+                assert!((column[r] - value).abs() < 1e-15);
             }
         }
     }

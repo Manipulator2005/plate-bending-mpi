@@ -466,10 +466,10 @@ fn read_rows(
 mod tests {
     use super::{
         CheckpointHeader, checkpoint_len, decode_header, encode_header, local_field_checksum,
-        owned_dofs, parameter_checksum, read_checkpoint, step_ok, write_checkpoint,
+        owned_dofs, parameter_checksum, step_ok,
     };
     use crate::data::Data;
-    use crate::mpi::{Context, FileMode, with_file};
+    use crate::mpi::Context;
 
     #[test]
     fn checkpoint_time_matches_completed_steps_with_roundoff() {
@@ -530,70 +530,12 @@ mod tests {
     }
 
     #[test]
-    fn roundtrip_restores_fields_and_rejects_a_short_file() {
+    fn checksum_reduction_preserves_integers_above_f64_precision() {
         let ctx = Context::initialize().expect("MPI");
         let large = (1u64 << 53) + 1;
         assert_eq!(
             super::sum_checksum(&ctx, large),
             large.wrapping_mul(ctx.size() as u64)
         );
-        if ctx.size() != 1 {
-            return;
-        }
-        let data = Data::stage_one().unwrap();
-        let n = data.grid().n_dofs();
-        let deflection: Vec<f64> = (0..n).map(|k| k as f64 * 0.01).collect();
-        let velocity: Vec<f64> = (0..n).map(|k| -(k as f64)).collect();
-        let acceleration = vec![0.25; n];
-        let path = std::env::temp_dir().join(format!(
-            "plate-checkpoint-{}-{}",
-            std::process::id(),
-            ctx.rank()
-        ));
-
-        with_file(&ctx, &path, FileMode::Write, |file| {
-            let inconsistent = write_checkpoint(
-                &ctx,
-                file,
-                &data,
-                4,
-                0.01,
-                0.05,
-                &deflection,
-                &velocity,
-                &acceleration,
-            );
-            assert!(inconsistent.is_err());
-            write_checkpoint(
-                &ctx,
-                file,
-                &data,
-                4,
-                0.01,
-                0.04,
-                &deflection,
-                &velocity,
-                &acceleration,
-            )
-            .unwrap();
-        });
-        let state = with_file(&ctx, &path, FileMode::Read, |file| {
-            read_checkpoint(&ctx, file, &data).unwrap()
-        });
-        assert_eq!(state.header.completed_steps, 4);
-        assert_eq!(state.header.tau, 0.01);
-        assert_eq!(state.header.time, 0.04);
-        assert_eq!(state.deflection, deflection);
-        assert_eq!(state.velocity, velocity);
-        assert_eq!(state.acceleration, acceleration);
-
-        with_file(&ctx, &path, FileMode::Write, |file| {
-            file.set_size(16);
-        });
-        let short = with_file(&ctx, &path, FileMode::Read, |file| {
-            read_checkpoint(&ctx, file, &data)
-        });
-        std::fs::remove_file(&path).unwrap();
-        assert!(short.is_err());
     }
 }
