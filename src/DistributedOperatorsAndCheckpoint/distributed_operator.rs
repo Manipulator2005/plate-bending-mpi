@@ -1,6 +1,7 @@
 //! Действие локального оператора на полосе ранга.
 
 use std::ops::Range;
+use std::sync::Mutex;
 
 use crate::errors::{ProjectError, ProjectResult};
 use crate::grid::Grid;
@@ -52,6 +53,35 @@ impl ColumnBuffers {
     }
 }
 
+/// Первое касание: каждый поток обнуляет одинаковый участок обоих полей.
+fn prepare_owned(n: usize, pool: &ParallelContext) -> (Vec<f64>, Vec<f64>) {
+    if n == 0 {
+        return (Vec::new(), Vec::new());
+    }
+    let mut u = Box::<[f64]>::new_uninit_slice(n);
+    let mut v = Box::<[f64]>::new_uninit_slice(n);
+    let block = n.div_ceil(pool.nthreads());
+    let chunks: Vec<_> = u
+        .chunks_mut(block)
+        .zip(v.chunks_mut(block))
+        .map(Mutex::new)
+        .collect();
+    pool.install(|| {
+        rayon::broadcast(|worker| {
+            if let Some(chunk) = chunks.get(worker.index()) {
+                let mut pair = chunk.lock().expect("участок принадлежит одному потоку");
+                let (left, right) = &mut *pair;
+                for value in left.iter_mut().chain(right.iter_mut()) {
+                    value.write(0.0);
+                }
+            }
+        });
+    });
+    // SAFETY: длины равны, число пар участков не превышает число потоков.
+    // broadcast завершил запись во все участки до преобразования в Vec.
+    unsafe { (u.assume_init().into_vec(), v.assume_init().into_vec()) }
+}
+
 impl<'a> StripExchange<'a> {
     /// Все ранги готовят буферы один раз, используя пул своего процесса.
     pub fn new(ctx: &'a Context, grid: &Grid, pool: &'a ParallelContext) -> ProjectResult<Self> {
@@ -61,6 +91,7 @@ impl<'a> StripExchange<'a> {
         )?;
         let (start, width) = split_grid(ctx.rank() as usize, ctx.size() as usize, grid);
         let owned_len = owned_node_columns(start, width).len() * grid.column_dofs();
+        let (owned_u, owned_v) = prepare_owned(owned_len, pool);
         Ok(Self {
             from_left: prepare_receive_left_column(ctx, grid),
             to_right: prepare_send_right_column(ctx, grid),
@@ -69,8 +100,8 @@ impl<'a> StripExchange<'a> {
             columns: ColumnBuffers::new(ctx, grid),
             workspace,
             pool,
-            owned_u: vec![0.0; owned_len],
-            owned_v: vec![0.0; owned_len],
+            owned_u,
+            owned_v,
         })
     }
 
@@ -297,7 +328,7 @@ fn check_lengths(
 
 #[cfg(test)]
 mod tests {
-    use super::owned_node_columns;
+    use super::{ParallelContext, owned_node_columns, prepare_owned};
     use crate::grid::Grid;
 
     use crate::DistributedOperatorsAndCheckpoint::distributed::split_grid;
@@ -305,6 +336,19 @@ mod tests {
     fn grid_with_columns(n_x: usize) -> Grid {
         let x: Vec<f64> = (0..=n_x).map(|i| i as f64).collect();
         Grid::new(&x, &[0.0, 1.0]).unwrap()
+    }
+
+    #[test]
+    fn initializes_both_owned_fields_for_empty_short_and_uneven_strips() {
+        for threads in [1, 3, 8] {
+            let pool = ParallelContext::new(threads).unwrap();
+            for n in [0, 1, 24, 65537] {
+                let (u, v) = prepare_owned(n, &pool);
+                assert_eq!(u.len(), n);
+                assert_eq!(v.len(), n);
+                assert!(u.iter().chain(&v).all(|&value| value == 0.0));
+            }
+        }
     }
 
     #[test]
