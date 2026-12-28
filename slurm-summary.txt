@@ -1,0 +1,17 @@
+JobID           JobName      State    Elapsed ExitCode 
+------------ ---------- ---------- ---------- -------- 
+83729            plate2     FAILED   00:00:01    127:0 
+83729.batch       batch     FAILED   00:00:01    127:0 
+83729.extern     extern  COMPLETED   00:00:01      0:0 
+83730            plate2     FAILED   00:00:01    101:0 
+83730.batch       batch     FAILED   00:00:01    101:0 
+83730.extern     extern  COMPLETED   00:00:01      0:0 
+83731            plate2  COMPLETED   00:00:10      0:0 
+83731.batch       batch  COMPLETED   00:00:10      0:0 
+83731.extern     extern  COMPLETED   00:00:10      0:0 
+83732            plate2  COMPLETED   00:15:43      0:0 
+83732.batch       batch  COMPLETED   00:15:43      0:0 
+83732.extern     extern  COMPLETED   00:15:43      0:0 
+83740        epoch2-te+  COMPLETED   00:01:35      0:0 
+83740.batch       batch  COMPLETED   00:01:35      0:0 
+83740.extern     extern  COMPLETED   00:01:35      0:0 
