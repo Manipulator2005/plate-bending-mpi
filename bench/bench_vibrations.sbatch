@@ -33,7 +33,7 @@ cp "$INPUT" "$out/input.txt"
     sha256sum Cargo.toml Cargo.lock "$out/input.txt" bench/bench_vibrations.*
     find src tests -type f -name '*.rs' -exec sha256sum {} +
 } > "$out/params.txt"
-if [[ $mode == full || $mode == test ]]; then
+if [[ $mode == full || $mode == short || $mode == test ]]; then
     # Cargo использует тестовые бинарники, собранные до отправки задания.
     cargo test --release --locked --test mpi_vibrations -- --test-threads=1 > "$out/tests.log" 2>&1 || {
         tail -60 "$out/tests.log"; exit 1

@@ -6,10 +6,11 @@ mode=${1:-smoke}
 case "$mode" in
     smoke) ranks=2; threads=2 ;;
     full) ranks=8; threads=4 ;;
+    short) ranks=4; threads=8 ;;
     test) ranks=5; threads=2 ;;
     restart) ranks=3; threads=${THREADS:-2} ;;
     run) ranks=${RANKS:-3}; threads=${THREADS:-2} ;;
-    *) echo "Использование: bash bench/bench_vibrations.sh [smoke|full|test|restart|run]" >&2; exit 2 ;;
+    *) echo "Использование: bash bench/bench_vibrations.sh [smoke|short|full|test|restart|run]" >&2; exit 2 ;;
 esac
 for value in "$ranks" "$threads" "${REPEATS:-3}"; do
     [[ $value =~ ^[1-9][0-9]*$ ]] || { echo "Требуется положительное целое число: $value" >&2; exit 2; }
@@ -36,7 +37,7 @@ export NIEVE_RUST NIEVE_COMMIT
 echo "$NIEVE_RUST"
 mpirun --version
 export CARGO_TARGET_DIR="$PWD/target/bench"
-if [[ $mode == full || $mode == test ]]; then
+if [[ $mode == full || $mode == short || $mode == test ]]; then
     cargo test --release --locked --no-run \
         --test mpi_vibrations --test mpi_bending --test mpi_errors --test mpi_operator
 fi
