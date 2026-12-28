@@ -10,6 +10,7 @@ use plate_bending::data::Data;
 use plate_bending::errors::{ProjectError, ProjectResult};
 use plate_bending::mpi::Context;
 use plate_bending::parallel::ParallelContext;
+use plate_bending::solver::solve_owned;
 use plate_bending::{Stage, run};
 
 #[test]
@@ -67,11 +68,31 @@ fn one_rank_failure_stops_every_rank() {
             .is_err()
     );
 
-    let mut workspace = PcgWorkspace::new(1);
+    let mut workspace = PcgWorkspace::new(1, &pool);
     let copy = |x: &[f64], y: &mut [f64]| {
         y.copy_from_slice(x);
         Ok(())
     };
+    // Внутренний PCG полагается на согласование ошибки внутри apply_free.
+    let mut owned_workspace = PcgWorkspace::new(free.len(), &pool);
+    let rhs = vec![1.0; free.len()];
+    let result = solve_owned(
+        &ctx,
+        grid,
+        &free,
+        &mut exchange,
+        &|_, _, _, x| local().map(|()| *x),
+        &copy,
+        &mut short,
+        &rhs,
+        &mut owned_workspace,
+        &pool,
+    );
+    assert!(result.is_err());
+    exchange
+        .apply_free(&identity, grid, &ctx, &free, &rhs, &mut short)
+        .unwrap();
+
     let reject = |_: &[f64], _: &mut [f64]| local();
     assert!(
         pcg_solve(

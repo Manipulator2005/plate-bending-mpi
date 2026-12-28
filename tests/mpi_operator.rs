@@ -213,7 +213,7 @@ fn distributed_operators_jacobi_and_pcg_match_serial() -> ProjectResult<()> {
             },
             &mut solution,
             &local_b,
-            &mut PcgWorkspace::new(free.len()),
+            &mut PcgWorkspace::new(free.len(), &pool),
             &pool,
         )?;
         // Независимо пересчитываем истинную невязку и ошибку решения.

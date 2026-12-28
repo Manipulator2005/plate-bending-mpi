@@ -159,7 +159,7 @@ fn fields(path: &Path, steps: usize, tau: f64) -> Vec<f64> {
     let bytes = fs::read(path).unwrap();
     assert_eq!(bytes.len(), 64 + 3 * 100 * 8);
     assert_eq!(bytes[0..4], 0x314B3250_u32.to_le_bytes());
-    assert_eq!(bytes[4..8], 1_u32.to_le_bytes());
+    assert_eq!(bytes[4..8], 2_u32.to_le_bytes());
     assert_eq!(bytes[8..16], 25_u64.to_le_bytes());
     assert_eq!(bytes[16..24], (steps as u64).to_le_bytes());
     assert_eq!(bytes[24..32], tau.to_le_bytes());
@@ -224,6 +224,17 @@ fn invalid_checkpoint() {
     let path = case.0.join("state.bin");
     case.solve(2, &path, 2, 0.01, false);
     let valid = fs::read(&path).unwrap();
+    // Версия 1 хранит суммы этой небольшой сетки точно в f64.
+    let mut legacy = valid.clone();
+    legacy[4..8].copy_from_slice(&1_u32.to_le_bytes());
+    for offset in [40, 48] {
+        let sum = u64::from_le_bytes(valid[offset..offset + 8].try_into().unwrap());
+        assert!(sum < 1 << 53);
+        legacy[offset..offset + 8].copy_from_slice(&(sum as f64).to_le_bytes());
+    }
+    fs::write(&path, legacy).unwrap();
+    success(case.launch(3, &path, 1, 0.01, true));
+
     let changed = |offset: usize, value: &[u8]| {
         let mut bytes = valid.clone();
         bytes[offset..offset + value.len()].copy_from_slice(value);
@@ -244,6 +255,13 @@ fn invalid_checkpoint() {
     };
     let header = "заголовок контрольной точки";
     let nan = f64::NAN.to_le_bytes();
+    // Проверяем младший бит каждой целочисленной суммы.
+    reject(&changed(40, &[valid[40] ^ 1]), 0.01, header);
+    reject(
+        &changed(48, &[valid[48] ^ 1]),
+        0.01,
+        "контрольная сумма полей",
+    );
     reject(&valid[..32], 0.01, "короче заголовка");
     reject(
         &changed(4, &999_u32.to_le_bytes()),
@@ -252,6 +270,9 @@ fn invalid_checkpoint() {
     );
     reject(&valid[..valid.len() - 1], 0.01, header);
     reject(&changed(32, &nan), 0.01, header);
+    // В исходной точке завершены два шага по 0.01. Меняем поля по одному.
+    reject(&changed(32, &0.03_f64.to_le_bytes()), 0.01, header);
+    reject(&changed(16, &1_u64.to_le_bytes()), 0.01, header);
     reject(
         &changed(64, &1.0_f64.to_le_bytes()),
         0.01,
